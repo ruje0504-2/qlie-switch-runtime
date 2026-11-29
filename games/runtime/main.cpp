@@ -81,6 +81,11 @@ static std::string scriptMovieFile(const std::string& arguments){
  // AVG movie commands can append playback parameters after the quoted path.
  return whj2::split(arguments,',').front();
 }
+static bool isStoryCgVideo(std::string_view path){
+ constexpr std::string_view extension=".ogv";
+ return (path.rfind("image/movie/",0)==0||path.rfind("画像/movie/",0)==0)&&
+        path.size()>=extension.size()&&path.substr(path.size()-extension.size())==extension;
+}
 static std::vector<uint32_t> utf8(const std::string&s){std::vector<uint32_t>o;
  for(size_t p=0;p<s.size();){unsigned c=uint8_t(s[p++]),n=0;
  if(c>=240){c&=7;
@@ -719,6 +724,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   if(openingHint&&opening)soundKeys.emplace_back(qlie::canonical(game_profile::titleMusic));
 #endif
   soundReadAhead->retain(soundKeys);
+  bool preparedCg=false;
   for(auto&h:hints){
    if(h.gradient)images->warmBitmapFilter(*h.gradient);
    else if(h.blur)images->warmBackgroundBlur(*h.blur);
@@ -726,7 +732,11 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    else if(h.kind==Kind::Audio)audio->warmFile(assets,h.path);
    else if(h.kind==Kind::Rule)transition->warmRule(h.path);
    else if(h.kind==Kind::Animation)transition->warmAnimation(h.path);
-   else images->warmFile(h.path);
+   else{
+    // Start just the first upcoming CG decoder, keeping the other hints cheap.
+    const bool prepareVideo=!normalSkip&&!preparedCg&&isStoryCgVideo(h.path);
+    if(images->warmFile(h.path,false,prepareVideo)&&prepareVideo)preparedCg=true;
+   }
   }
  }
 #ifdef QLIE_PROFILE_WHJ6
@@ -1063,7 +1073,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    waiting.push_back(gradient->key());
   }
   for(const auto&path:resources){
-   images->warmFile(path,true);
+   images->warmFile(path,true,!normalSkip&&isStoryCgVideo(path));
    waiting.push_back(qlie::canonical(path));
   }
   if(blur){

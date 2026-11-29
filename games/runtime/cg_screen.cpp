@@ -10,7 +10,7 @@
 namespace whj2 {
 namespace {
 constexpr auto openingBitmaps="@cg/opening-bitmaps";
-#if defined(QLIE_PROFILE_WHJ3) || defined(QLIE_PROFILE_WHJ5)
+#if defined(QLIE_PROFILE_WHJ3) || defined(QLIE_PROFILE_WHJ4) || defined(QLIE_PROFILE_WHJ5)
 constexpr bool prefetchFirstFrame=true;
 #else
 constexpr bool prefetchFirstFrame=false;

@@ -2664,7 +2664,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #ifdef QLIE_PROFILE_WHJ5
   const int previous=title->selection();
   focus=title->moveGrid(horizontal,vertical);
-  if(focus!=previous||title->isExtraPage())uiSound("Sys_OnMouse");
+  if(focus!=previous)uiSound("Sys_OnMouse");
 #else
   focus=title->move(horizontal?horizontal:vertical);
   uiSound("Sys_OnMouse");

@@ -95,6 +95,7 @@ public:
  void takeBitmapFilter(BitmapFilter&);
  void installBitmapFilter(const BitmapFilter&);
  void prepareRestoredPortraitGradients();
+ void prepareRestoredVideo();
  bool changesCapturedScene(const std::string&)const;
  bool warmFile(const std::string&,bool required=false,bool prepareVideo=true);
  void draw(RenderTarget&,bool liveVideo=false,const Affine2D* view=nullptr)const;

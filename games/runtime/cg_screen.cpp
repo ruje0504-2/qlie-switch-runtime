@@ -10,20 +10,13 @@
 namespace whj2 {
 namespace {
 constexpr auto openingBitmaps="@cg/opening-bitmaps";
-#if defined(QLIE_PROFILE_WHJ3) || defined(QLIE_PROFILE_WHJ4) || defined(QLIE_PROFILE_WHJ5)
-constexpr bool prefetchFirstFrame=true;
-#else
-constexpr bool prefetchFirstFrame=false;
-#endif
 #ifdef QLIE_PROFILE_WHJ6
-constexpr bool prefetchVariants=true;
 constexpr auto lockedThumbnail="script/albummode/cg_hide.png";
 constexpr const char* whj6ViewAssets[]={"前へ","拡大","閉じる","次へ","戻る"};
 constexpr int whj6ViewY[]={965,825,755,895,1035};
 constexpr int albumX(unsigned index){return 55+int(index%6)*305;}
 constexpr int albumY(unsigned index){return 170+int(index/6)*200;}
 #else
-constexpr bool prefetchVariants=prefetchFirstFrame;
 constexpr auto lockedThumbnail="script/albummode/サムネイル_no_image.png";
 #endif
 }
@@ -103,7 +96,7 @@ bool CgScreen::open(){
  }
  close();
  if(!prepared)prepareLayout();
- if(prefetchVariants&&readAhead)readAhead->retain({});
+ if(readAhead)readAhead->retain({});
  opened=true;page=0;selected=pageCount()?0:navigationStart()+3;
  setup();
  return true;
@@ -134,11 +127,9 @@ void CgScreen::highlight(){
  for(int i=0;i<pageButtons();i++)menuScene.setUiMotion("ui_cg_page"+std::to_string(i),page==unsigned(i)?"*OnCheck":selected==24+i?"*OnMouse":"*OffMouse");
  for(int i=game_profile::story.legacyAvg?3:0;i<4;i++)menuScene.setUiMotion("ui_cg_nav"+std::to_string(i),i==0?"*OnLock":selected==navigationStart()+i?"*OnMouse":"*OffMouse");
 #endif
- if constexpr(prefetchVariants){
-  if(exists(selected)&&catalog.unlocked(page*24+unsigned(selected),progress))
-   prefetchView(catalog.items()[page*24+unsigned(selected)].files.front());
-  else cancelViewPrefetch();
- }
+ if(exists(selected)&&catalog.unlocked(page*24+unsigned(selected),progress))
+  prefetchView(catalog.items()[page*24+unsigned(selected)].files.front());
+ else cancelViewPrefetch();
 }
 void CgScreen::cancelViewPrefetch(){
  if(readAhead&&!prefetchedView.empty())readAhead->discard(prefetchedView);
@@ -149,7 +140,7 @@ void CgScreen::prefetchView(const std::string&file){
  auto key=qlie::canonical(file);
  if(prefetchedView==key)return;
  cancelViewPrefetch();
- if(viewScene.warmFile(file,false,prefetchFirstFrame))prefetchedView=std::move(key);
+ if(viewScene.warmFile(file,false,true))prefetchedView=std::move(key);
 }
 void CgScreen::cancelViewRequest(){
  if(readAhead&&!pendingView.empty())readAhead->discard(pendingView);
@@ -157,7 +148,7 @@ void CgScreen::cancelViewRequest(){
 }
 void CgScreen::requestView(unsigned selection){
  const auto&file=catalog.items()[group].files[selection];
- if constexpr(prefetchVariants){
+ if(readAhead){
   auto key=qlie::canonical(file);
   if(pendingView==key){requestedVariant=selection;return;}
   if(viewReady&&selection==variant){
@@ -203,7 +194,7 @@ void CgScreen::loadView(){
   displayedCount=std::move(count);
  }
  viewReady=true;awaitingViewFrame=true;positionView();viewFade.present();
- if(prefetchVariants&&files.size()>1){
+ if(files.size()>1){
   const auto next=(variant+(reverseView?files.size()-1:1))%files.size();
   if(files[next]!=file)prefetchView(files[next]);
  }
@@ -221,7 +212,7 @@ void CgScreen::positionView(){
 }
 void CgScreen::closeView(){cancelViewRequest();viewFade.reset();viewing=viewReady=false;viewScene.removeUiLayer("ui_cg_view",true);
  awaitingViewFrame=false;
- if(prefetchVariants)cancelViewPrefetch();
+ cancelViewPrefetch();
  reverseView=false;
 #ifdef QLIE_PROFILE_WHJ6
  setViewControls(true);
@@ -278,7 +269,7 @@ void CgScreen::toggleZoom(){if(viewing&&viewReady){zoom=zoom==1?2:1;positionView
 }}
 CgScreen::Action CgScreen::back(){if(viewing){if(zoom==2)toggleZoom();else closeView();}else return Back;return None;}
 void CgScreen::move(int x,int y){if(!opened||elapsed<250)return;if(viewing){if(x){
- if(prefetchVariants)reverseView=x<0;
+ reverseView=x<0;
  auto count=catalog.items()[group].files.size();requestView(unsigned((int(requestedVariant)+x+int(count))%int(count)));}if(y)panDelta(0,y*40);return;}
  const int navigation=navigationStart();
  if(selected<24){

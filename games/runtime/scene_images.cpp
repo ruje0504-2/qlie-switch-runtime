@@ -2149,6 +2149,24 @@ RenderQueue SceneImages::captureQueue(bool shaderMasks,bool nativeVideo,bool liv
  enqueue(queue,1,999,liveVideo);
  return queue;
 }
+void SceneImages::prepareRestoredVideo(){
+ const auto hasVideo=[](const auto& asset){return asset&&asset->hasVideo;};
+ const bool visibleVideo=std::any_of(layers.begin(),layers.end(),[&](const auto& entry){
+  const auto& layer=entry.second;
+  const auto hidden=layer.params.find("hide");
+  return entry.first!="message"&&entry.first!="face"&&layer.params.at("show")!="false"&&
+         (hidden==layer.params.end()||hidden->second!="true")&&
+         (hasVideo(layer.composite)||hasVideo(layer.replacementVideo)||hasVideo(layer.extension));
+ });
+ if(!visibleVideo)return;
+ // Warm the restored decoder at the saved clock without advancing the scene
+ // or registering art as viewed before presentation.
+ const auto cursor=waveformCursor;
+ auto shown=std::move(shownFiles);
+ captureQueue(false,prefetchNativeVideo,false);
+ shownFiles=std::move(shown);
+ waveformCursor=cursor;
+}
 RenderQueue SceneImages::makeQueue(bool shaderMasks,bool nativeVideo,const Affine2D*view)const{
  if(canvas[0]==captureWidth&&canvas[1]==captureHeight)return RenderQueue(shaderMasks,nativeVideo,view,canvas);
  Affine2D scale{float(captureWidth)/canvas[0],0,0,float(captureHeight)/canvas[1],0,0};

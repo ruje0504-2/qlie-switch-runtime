@@ -161,6 +161,7 @@ struct PreparedSceneRestore {
  void read(qlie::Assets&assets,const qlie::Bytes&state){
   images->restore(state);
   images->prepareRestoredPortraitGradients();
+  images->prepareRestoredVideo();
   transition=std::make_unique<SceneTransition>(assets);
  }
  void read(qlie::Assets&assets,std::shared_ptr<const SaveSlotReader> source){

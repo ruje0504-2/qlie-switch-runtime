@@ -1091,7 +1091,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   pendingScene.reset();
  }
  bool resumeSceneCommand(){
-  if(!pendingScene||gameMenu.visible()||upperMenu->visible())return false;
+  if(!pendingScene||gameMenu.coversScene())return false;
   // An outgoing capture can be waiting for a frame rather than a file.
   if(pendingSceneAssets.empty()){next(true);return !pendingScene;}
   if(normalSkip&&waitingOnFade()){
@@ -2527,9 +2527,10 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  }
  void draw(){if constexpr (qlie::diagnostics) panelDraws=0;
  const bool overlay=gameMenu.visible()||upperMenu->visible()||menuFade.has_value();
- // While waiting for media, repaint only to show or remove an overlay.
- const bool waitingForMedia=movie->loading()||pendingScene;
- if(waitingForMedia&&!overlay&&!lastFrameHadOverlay){framePacer.wait();return;}
+ // A deferred command may follow changes to the outgoing layers. Keep the
+ // last complete scene on screen, including when a scene overlay opens or closes.
+ if((pendingScene&&!gameMenu.coversScene())||
+    (movie->loading()&&!overlay&&!lastFrameHadOverlay)){framePacer.wait();return;}
  std::optional<whj2::RenderQueue> scene;
  if(!menu&&opening!=1&&!movie->hasFrame()&&!sceneSkipRunning()&&!gameMenu.coversScene()&&!extrasVisible()&&!menuFadeShade()){
   bool masks=false,videoSurfaces=false;

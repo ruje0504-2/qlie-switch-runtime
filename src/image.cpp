@@ -374,6 +374,87 @@ std::vector<Member> abmp(const qlie::Bytes&b){
  return out;
 }
 static Image canvas(unsigned w,unsigned h){if(!w||!h||w>16384||h>16384||uint64_t(w)*h>64*1024*1024)throw std::runtime_error("Invalid image dimensions");return {w,h,qlie::Bytes(size_t(w)*h*4)};}
+
+qlie::Bytes encodeSaveScreenshot(const qlie::Bytes&pixels,unsigned width,unsigned height,unsigned reduction){
+ if(!width||!height||!reduction||width%reduction||height%reduction||pixels.size()!=size_t(width)*height*4)
+  throw std::runtime_error("Save screenshot dimensions");
+ const unsigned savedWidth=width/reduction,savedHeight=height/reduction;
+ qlie::Bytes reduced;
+ const auto*source=pixels.data();
+ if(reduction>1){
+  reduced.resize(size_t(savedWidth)*savedHeight*4);
+  const unsigned area=reduction*reduction;
+  for(unsigned y=0;y<savedHeight;++y)for(unsigned x=0;x<savedWidth;++x){
+   std::array<unsigned,4> sum{};
+   for(unsigned row=0;row<reduction;++row)for(unsigned col=0;col<reduction;++col){
+    const auto at=(size_t(y*reduction+row)*width+x*reduction+col)*4;
+    for(unsigned c=0;c<4;++c)sum[c]+=pixels[at+c];
+   }
+   const auto dest=(size_t(y)*savedWidth+x)*4;
+   for(unsigned c=0;c<4;++c)reduced[dest+c]=uint8_t((sum[c]+area/2)/area);
+  }
+  source=reduced.data();
+ }
+ png_image png{};png.version=PNG_IMAGE_VERSION;png.width=savedWidth;png.height=savedHeight;png.format=PNG_FORMAT_BGRA;
+ png_alloc_size_t size=PNG_IMAGE_PNG_SIZE_MAX(png);
+ qlie::Bytes encoded(size);
+ if(!png_image_write_to_memory(&png,encoded.data(),&size,0,source,0,nullptr)){
+  const std::string error=png.message;png_image_free(&png);throw std::runtime_error(error);
+ }
+ png_image_free(&png);
+ // An exact pixel count identifies the raw form, including older full-size saves.
+ if(size>=size_t(savedWidth)*savedHeight*4){
+  if(reduction==1)return pixels;
+  return reduced;
+ }
+ encoded.resize(size);
+ return encoded;
+}
+
+qlie::Bytes decodeSaveScreenshot(const uint8_t*data,size_t size,unsigned width,unsigned height,unsigned reduction){
+ if(!width||!height||!reduction||width%reduction||height%reduction)
+  throw std::runtime_error("Save screenshot dimensions");
+ const auto fullSize=size_t(width)*height*4;
+ if(size==fullSize)return {data,data+size};
+ const unsigned savedWidth=width/reduction,savedHeight=height/reduction;
+ const auto savedSize=size_t(savedWidth)*savedHeight*4;
+ qlie::Bytes reduced(savedSize);
+ if(size==savedSize)std::memcpy(reduced.data(),data,size);
+ else{
+  if(!size||size>=savedSize)throw std::runtime_error("Save screenshot dimensions");
+  png_image png{};png.version=PNG_IMAGE_VERSION;
+  if(!png_image_begin_read_from_memory(&png,data,size))throw std::runtime_error(png.message);
+  png.format=PNG_FORMAT_BGRA;
+  if(png.width!=savedWidth||png.height!=savedHeight){
+   png_image_free(&png);throw std::runtime_error("Save screenshot dimensions");
+  }
+  if(!png_image_finish_read(&png,nullptr,reduced.data(),0,nullptr)){
+   const std::string error=png.message;png_image_free(&png);throw std::runtime_error(error);
+  }
+  png_image_free(&png);
+ }
+ if(reduction==1)return reduced;
+ qlie::Bytes full(fullSize);
+ const unsigned step=reduction*2,area=step*step;
+ // Align pixel centers. The saved picture is expanded only when a slot is read.
+ const auto centered=[&](unsigned coordinate){return coordinate*2+1<reduction?0u:coordinate*2+1-reduction;};
+ for(unsigned y=0;y<height;++y){
+  const unsigned dy=centered(y),y0=dy/step,y1=std::min(y0+1,savedHeight-1),fy=dy%step;
+  for(unsigned x=0;x<width;++x){
+   const unsigned dx=centered(x),x0=dx/step,x1=std::min(x0+1,savedWidth-1),fx=dx%step;
+   const auto topLeft=(size_t(y0)*savedWidth+x0)*4,topRight=(size_t(y0)*savedWidth+x1)*4;
+   const auto bottomLeft=(size_t(y1)*savedWidth+x0)*4,bottomRight=(size_t(y1)*savedWidth+x1)*4;
+   const auto dest=(size_t(y)*width+x)*4;
+   for(unsigned c=0;c<4;++c){
+    const unsigned top=reduced[topLeft+c]*(step-fx)+reduced[topRight+c]*fx;
+    const unsigned bottom=reduced[bottomLeft+c]*(step-fx)+reduced[bottomRight+c]*fx;
+    full[dest+c]=uint8_t((top*(step-fy)+bottom*fy+area/2)/area);
+   }
+  }
+ }
+ return full;
+}
+
 struct JError {jpeg_error_mgr base;jmp_buf jump;char message[JMSG_LENGTH_MAX];};
 static void jfail(j_common_ptr c){auto*e=reinterpret_cast<JError*>(c->err);(*c->err->format_message)(c,e->message);longjmp(e->jump,1);}
 ImageAlphaBounds findImageAlphaBounds(const Image& image){

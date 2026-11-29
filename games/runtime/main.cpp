@@ -1572,6 +1572,9 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
     qlie::Bytes thumb(160*90*4);
     for(unsigned y=0;y<90;y++)for(unsigned x=0;x<160;x++)for(unsigned c=0;c<4;c++)
      thumb[(y*160+x)*4+c]=scene[((y*8)*1280+x*8)*4+c];
+#ifdef QLIE_PROFILE_WHJ3
+    thumb=whj2::encodeSaveScreenshot(thumb,160,90);
+#endif
     write(".thumbnail",std::move(thumb));
    }
    write(".text",qlie::Bytes(text.begin(),text.end()));
@@ -2175,7 +2178,11 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   preview.exists=std::filesystem::exists(slotPrefix(slot)+".story");
   if(preview.exists){
    for(auto ext:{".text",".name",".images",".audio",".mixer"})if(!std::filesystem::exists(slotPrefix(slot)+ext))preview.damaged=true;
-   if(!preview.damaged){if(std::filesystem::exists(slotPrefix(slot)+".thumbnail")){preview.thumbnail={160,90,qlie::file(slotPrefix(slot)+".thumbnail")};if(preview.thumbnail.pixels.size()!=160*90*4)throw std::runtime_error("Thumbnail size");preview.thumbnail.version.publish();}
+   if(!preview.damaged){if(std::filesystem::exists(slotPrefix(slot)+".thumbnail")){
+    const auto stored=qlie::file(slotPrefix(slot)+".thumbnail");
+    preview.thumbnail={160,90,whj2::decodeSaveScreenshot(stored.data(),stored.size(),160,90)};
+    preview.thumbnail.version.publish();
+   }
     const auto base=slotPrefix(slot);
     auto textPath=base+".text";
 #ifdef QLIE_PROFILE_WHJ6

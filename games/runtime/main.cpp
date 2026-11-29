@@ -1074,8 +1074,8 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    waiting.push_back(gradient->key());
   }
   for(const auto&path:resources){
-   images->warmFile(path,true,!normalSkip&&isStoryCgVideo(path));
-   waiting.push_back(qlie::canonical(path));
+   if(images->warmFile(path,true,!normalSkip&&isStoryCgVideo(path)))
+    waiting.push_back(qlie::canonical(path));
   }
   if(blur){
    images->warmBackgroundBlur(*blur,true);

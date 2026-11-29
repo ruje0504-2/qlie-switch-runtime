@@ -27,7 +27,7 @@
 #include "switch_threads.hpp"
 #include "switch_storage.hpp"
 #include "save_compression.hpp"
-#include "save_slot_write.hpp"
+#include "save_slot.hpp"
 #include "scene_images.hpp"
 #include "message_text.hpp"
 #include "scene_transition.hpp"
@@ -147,17 +147,21 @@ struct PreparedSceneRestore {
  std::unique_ptr<SceneImages> images;
  std::unique_ptr<SceneTransition> transition;
  std::optional<PreparedHistoryCheckpoints> history;
+ std::shared_ptr<const SaveSlotReader> slot;
+ SavedHistory savedHistory;
  void read(qlie::Assets&assets,const qlie::Bytes&state){
   images->restore(state);
   images->prepareRestoredPortraitGradients();
   transition=std::make_unique<SceneTransition>(assets);
  }
- void read(qlie::Assets&assets,const std::string&slot){
-  read(assets,qlie::file(slot+".images"));
-  if(std::filesystem::exists(slot+".transition"))transition->restore(qlie::file(slot+".transition"));
+ void read(qlie::Assets&assets,std::shared_ptr<const SaveSlotReader> source){
+  slot=std::move(source);
+  read(assets,slot->read(".images"));
+  if(slot->has(".transition"))transition->restore(slot->read(".transition"));
+  savedHistory=readSavedHistory(*slot);
   if(game_profile::story.historyJumpLimit){
    try{
-    if(std::filesystem::exists(slot+".checkpoints"))history.emplace(decompressSaveState(qlie::file(slot+".checkpoints")));
+    if(slot->has(".checkpoints"))history.emplace(decompressSaveState(slot->read(".checkpoints")));
    }catch(const std::exception&e){QLIE_LOGF("LOAD optional history checkpoints: %s\n",e.what());}
   }
  }
@@ -429,6 +433,7 @@ struct Frontend {
   kfont_set_style(localizedFont.get(),2,0x302020);
  }
  std::filesystem::create_directories(saveDir);
+ whj2::collectSaveHistory(saveDir);
  {
   std::istringstream values(assets.text("avg/setting.txt"));std::string line;
   while(std::getline(values,line)){auto pos=line.find('=');if(pos!=line.npos&&whj2::trim(line.substr(0,pos))=="SaveThumPriority")saveThumbnailPriority=std::stoi(whj2::trim(line.substr(pos+1)));}
@@ -1484,8 +1489,9 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   for(unsigned i=0;i<AutomaticSlotCount;++i){
    const auto base=slotPrefix(FirstAutomaticSlot+i);
    try{
-    if(!std::filesystem::is_regular_file(base+".story"))continue;
-    const auto data=qlie::file(base+".sequence");
+    const whj2::SaveSlotReader slot(base);
+    if(!slot.has(".story"))continue;
+    const auto data=slot.read(".sequence");
     whj2::StateReader reader{data};
     const auto sequence=reader.n();reader.end();
     if(sequence&&sequence<UINT64_MAX/2)automaticSequences[i]=sequence;
@@ -1519,11 +1525,16 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   auto latest=std::filesystem::file_time_type::min();
   for(const auto&entry:std::filesystem::directory_iterator(saveDir)){
    const auto name=entry.path().filename().string();
-   if((name.size()!=12&&name.size()!=13)||name.compare(0,4,"slot")||name.compare(name.size()-6,6,".story"))continue;
+   if(name.rfind("slot",0)!=0)continue;
+   const auto dot=name.find('.',4);
+   if(dot!=6&&dot!=7)continue;
+   const auto extension=name.substr(dot);
+   if(extension!=".story"&&extension!=".sav"&&extension!=".sav.previous")continue;
    unsigned slot=0;
-   const char*end=name.data()+name.size()-6;
+   const char*end=name.data()+dot;
    auto parsed=std::from_chars(name.data()+4,end,slot);
-   if(parsed.ec!=std::errc{}||parsed.ptr!=end||slot==0||slot>ManualSlotCount||(name.size()==13&&slot<100))continue;
+   if(parsed.ec!=std::errc{}||parsed.ptr!=end||slot==0||slot>ManualSlotCount||(dot==7&&slot<100))continue;
+   if(entry.path().lexically_normal()!=std::filesystem::path(whj2::saveSlotFile(slotPrefix(slot))).lexically_normal())continue;
    const auto time=entry.last_write_time();
    if(time>latest||(time==latest&&slot<latestManualSlot)){latest=time;latestManualSlot=slot;}
   }
@@ -1552,13 +1563,9 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #else
    constexpr bool choiceBackup=false,deferChoice=false;
 #endif
-   std::optional<whj2::SaveSlotWrite> output;
-   if(!deferChoice){flushProgress();output.emplace(path);}
-   std::vector<std::pair<std::string,qlie::Bytes>> parts;
-   auto write=[&](const char* suffix,qlie::Bytes bytes){
-    if(output)output->write(suffix,bytes);
-    else parts.emplace_back(suffix,std::move(bytes));
-   };
+   if(!deferChoice)flushProgress();
+   whj2::SaveParts parts;
+   auto write=[&](const char* suffix,qlie::Bytes bytes){parts.emplace_back(suffix,std::move(bytes));};
    if(caption){
     whj2::StateWriter ordinal;ordinal.n(sequence);
     write(".sequence",std::move(ordinal.bytes));
@@ -1604,25 +1611,21 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    }
    if constexpr (game_profile::storyAudioTracks>3)mixer.n(bgvMode);
    write(".mixer",std::move(mixer.bytes));
-   auto historyData=whj2::compressSaveState(whj2::saveHistory(history));
+   auto sharedHistory=whj2::prepareSharedHistory(history);
    auto storyData=story.save();
-   const auto historyHash=game_profile::story.historyJumpLimit?qlie::hash(historyData):0;
-   write(".history",std::move(historyData));
    if(game_profile::story.historyJumpLimit)
-    write(".checkpoints",whj2::compressSaveState(saveHistoryCheckpoints(qlie::hash(storyData),historyHash)));
+    write(".checkpoints",whj2::compressSaveState(saveHistoryCheckpoints(qlie::hash(storyData),sharedHistory.binding)));
    write(".story",std::move(storyData));
-   if(output)output->publish();
 #ifdef QLIE_PROFILE_WHJ6
-   else{
-    soundReadAhead->request(ChoiceBackupWriteKey,[path,parts=std::move(parts)]{
-     whj2::SaveSlotWrite backup(path);
-     for(const auto& part:parts)backup.write(part.first,part.second);
-     backup.publish();
+   if(deferChoice){
+    soundReadAhead->request(ChoiceBackupWriteKey,[path,parts=std::move(parts),history=std::move(sharedHistory)]()mutable{
+     whj2::publishSaveSlot(path,std::move(parts),std::move(history));
      return whj2::WarmAsset{};
     },true);
     choiceBackupWriting=true;
-   }
+   }else
 #endif
+   whj2::publishSaveSlot(path,std::move(parts),std::move(sharedHistory));
   }catch(const std::exception&e){
    status=ui.text("保存できませんでした。");
    QLIE_LOGF("SAVE slot %u failed: %s\n",slot,e.what());
@@ -1640,7 +1643,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   if(gameMenu.panel!=UI::Save&&gameMenu.panel!=UI::Load)return;
 #ifdef QLIE_PROFILE_WHJ6
   gameMenu.choiceBackupAvailable=gameMenu.panel==UI::Load&&
-   (choiceBackupWriting||std::filesystem::is_regular_file(slotPrefix(ChoiceBackupSlot)+".story"));
+   (choiceBackupWriting||std::filesystem::is_regular_file(whj2::saveSlotFile(slotPrefix(ChoiceBackupSlot))));
   if(!gameMenu.asking&&!gameMenu.choiceBackupAvailable&&gameMenu.focus==UI::ChoiceBackupFocus)gameMenu.focus=0;
 #else
   for(unsigned i=0;i<8;i++)gameMenu.populatedSlots[i]=slotPreview(displayedSlot(i)).exists;
@@ -1650,13 +1653,10 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #ifndef QLIE_PROFILE_WHJ6
  void deleteSlot(unsigned slot){
   if(!slot||slot>ManualSlotCount)throw std::runtime_error("Manual delete slot range");
-  bool removed=false;
   try{
-   std::filesystem::remove(slotPrefix(slot)+".story");removed=true;
-   for(auto ext:{".text",".name",".images",".transition",".flow",".message",".auto",".choice",".audio",".mixer",".history",".checkpoints",".thumbnail"})std::filesystem::remove(slotPrefix(slot)+ext);
+   whj2::removeSaveSlot(slotPrefix(slot));
    status=ui.text("データを削除しました。");
-  }catch(const std::exception&e){QLIE_LOG_LINE(<<"DELETE FAIL "<<e.what()<<"\n");status=removed?ui.text("データを削除しましたが、一部のファイルが残っています。"):ui.text("削除できませんでした。");}
-  try{whj2::commitSavePath(saveDir+"/");}catch(const std::exception&e){QLIE_LOG_LINE(<<"DELETE COMMIT FAIL "<<e.what()<<"\n");status=ui.text("削除結果を保存できませんでした。");}
+  }catch(const std::exception&e){QLIE_LOG_LINE(<<"DELETE FAIL "<<e.what()<<"\n");status=ui.text("削除できませんでした。");}
   slotPreviews.erase(slot);if(latestManualSlot==slot)manualSlotsScanned=false;refreshSlotFlags();
  }
 #endif
@@ -1667,18 +1667,25 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #ifdef QLIE_PROFILE_WHJ6
   if(slot==ChoiceBackupSlot)finishChoiceBackup();
 #endif
-  const auto path=checkpoint?std::string{}:slotPrefix(slot);
+  std::shared_ptr<whj2::SaveSlotReader> source;
+  if(!checkpoint){
+   try{source=std::make_shared<whj2::SaveSlotReader>(slotPrefix(slot));}
+   catch(const std::exception&e){
+    status=ui.text("保存データを読み込めませんでした。");
+    QLIE_LOGF("LOAD slot index failed: %s\n",e.what());return;
+   }
+  }
   auto target=std::make_shared<whj2::PreparedSceneRestore>(*images);
-  readAhead->request(loadSceneKey,[&assets=assets,target,path,checkpoint]{
+  readAhead->request(loadSceneKey,[&assets=assets,target,source,checkpoint]{
    if(checkpoint)target->read(assets,checkpoint->scene);
-   else target->read(assets,path);
+   else target->read(assets,source);
    whj2::WarmAsset ready;
    ready.sceneRestore=target;
    return ready;
   },true);
-  soundReadAhead->request(loadAudioKey,[&assets=assets,path,checkpoint]{
+  soundReadAhead->request(loadAudioKey,[&assets=assets,source,checkpoint]{
    if(checkpoint)return whj2::Audio::prepareRestore(checkpoint->audio,assets);
-   return whj2::Audio::prepareRestore(qlie::file(path+".audio"),assets);
+   return whj2::Audio::prepareRestore(source->read(".audio"),assets);
   },true);
   pendingLoadSlot=slot;
   pendingHistoryLoad=std::move(checkpoint);
@@ -1738,17 +1745,17 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   std::unique_ptr<whj2::ChoiceScreen> choice;
   std::vector<whj2::HistoryEntry> history;
  };
- SavedSlotState readSlotState(const std::string&path){
+ SavedSlotState readSlotState(const whj2::SaveSlotReader&slot){
   SavedSlotState result;
-  const auto storyData=qlie::file(path+".story");
+  const auto storyData=slot.read(".story");
   result.story=story.decodeSave(storyData);
   if(game_profile::story.historyJumpLimit)result.storyHash=qlie::hash(storyData);
-  const auto t=qlie::file(path+".text"),n=qlie::file(path+".name");
+  const auto t=slot.read(".text"),n=slot.read(".name");
   result.text.assign(t.begin(),t.end());
   result.name.assign(n.begin(),n.end());
   // Check the saved name before adding the display brackets.
   utf8(result.name);
-  const auto mixerBytes=qlie::file(path+".mixer");
+  const auto mixerBytes=slot.read(".mixer");
   whj2::StateReader mixer{mixerBytes};
   const auto mixerVersion=mixer.str();
   const bool legacy=game_profile::storyAudioTracks==3&&mixerVersion=="WHJ2-mixer-1";
@@ -1762,8 +1769,8 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   }
   if(game_profile::storyAudioTracks>3&&!earlyWhj4)result.bgvMode=mixer.n()!=0;
   mixer.end();
-  if(std::filesystem::exists(path+".flow")){
-   const auto bytes=qlie::file(path+".flow");
+  if(slot.has(".flow")){
+   const auto bytes=slot.read(".flow");
    whj2::StateReader flow{bytes};
    const auto version=flow.str();
    if(version!="WHJ2-flow-1"&&version!="WHJ2-flow-2"&&version!="WHJ2-flow-3")throw std::runtime_error("Flow state version");
@@ -1781,20 +1788,15 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    result.speaker=result.name;
   }
   result.message=std::make_unique<whj2::MessageText>(*messageText);
-  if(std::filesystem::exists(path+".message"))result.message->restore(qlie::file(path+".message"));
+  if(slot.has(".message"))result.message->restore(slot.read(".message"));
   else{result.message->start(result.text);result.message->reveal();}
   result.message->setSpeed(settings.get("TextSpeed"));
-  if(std::filesystem::exists(path+".auto"))result.autoPlay.restore(qlie::file(path+".auto"));
+  if(slot.has(".auto"))result.autoPlay.restore(slot.read(".auto"));
   else result.autoPlay.page(settings.get("AutoClickWait"));
-  if(std::filesystem::exists(path+".history")){
-   auto historyData=qlie::file(path+".history");
-   if(game_profile::story.historyJumpLimit)result.historyHash=qlie::hash(historyData);
-   result.history=whj2::restoreHistory(whj2::decompressSaveState(std::move(historyData)));
-  }
   if(result.story.awaiting){
    result.choice=std::make_unique<whj2::ChoiceScreen>(assets,*messageText,gameSceneSize);
    result.choice->show(result.story.choices,storyFont());
-   if(std::filesystem::exists(path+".choice"))result.choice->restore(qlie::file(path+".choice"),storyFont());
+   if(slot.has(".choice"))result.choice->restore(slot.read(".choice"),storyFont());
   }
   return result;
  }
@@ -1804,22 +1806,25 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #ifdef QLIE_PROFILE_WHJ6
   if(slot==ChoiceBackupSlot)finishChoiceBackup();
 #endif
-  const auto path=slotPrefix(slot);
   SavedSlotState saved;
+  std::shared_ptr<const whj2::SaveSlotReader> source;
   try{
-   if(!std::filesystem::exists(path+".story")){status=ui.text("保存データがありません。");return false;}
-   saved=readSlotState(path);
+   source=preparedScene?preparedScene->slot:std::make_shared<whj2::SaveSlotReader>(slotPrefix(slot));
+   if(!source->has(".story")){status=ui.text("保存データがありません。");return false;}
+   saved=readSlotState(*source);
    if(!preparedScene){
     preparedScene=std::make_shared<whj2::PreparedSceneRestore>(*images);
-    preparedScene->read(assets,path);
+    preparedScene->read(assets,source);
    }
+   saved.history=std::move(preparedScene->savedHistory.entries);
+   saved.historyHash=preparedScene->savedHistory.binding;
    if(auto&history=preparedScene->history;history&&!history->checkpoints.empty()){
     if(history->storyHash==saved.storyHash&&history->historyHash==saved.historyHash&&
        history->checkpoints.back()->row<saved.history.size()){
      saved.checkpoints=std::move(history->checkpoints);
     }else QLIE_LOGF("LOAD optional history checkpoints ignored: different save or invalid history row\n");
    }
-   if(!preparedAudio)preparedAudio=whj2::Audio::prepareRestore(qlie::file(path+".audio"),assets).audioRestore;
+   if(!preparedAudio)preparedAudio=whj2::Audio::prepareRestore(source->read(".audio"),assets).audioRestore;
   }catch(const std::exception&e){
    if(preparedScene)readAhead->retire(std::move(preparedScene));
    if(preparedAudio)soundReadAhead->retire(std::move(preparedAudio));
@@ -1827,7 +1832,12 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    QLIE_LOGF("LOAD slot %u restore failed: %s\n",slot,e.what());
    return false;
   }
+  const auto historyBinding=saved.historyHash;
   applyLoad(std::move(saved),std::move(preparedAudio),std::move(preparedScene));
+  if(!source->packed()){
+   try{flushProgress();whj2::migrateSaveSlot(*source,history,historyBinding);}
+   catch(const std::exception&e){QLIE_LOGF("SAVE migration deferred: %s\n",e.what());}
+  }
   return true;
  }
  void applyLoad(SavedSlotState saved,std::shared_ptr<whj2::PreparedAudioRestore> preparedAudio,
@@ -2029,10 +2039,10 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  }
  if(action==UI::Quit||action==UI::Title||action==UI::ResetSettings){gameMenu.ask(action);return;}
 #ifndef QLIE_PROFILE_WHJ6
- if(action==UI::DeleteSlot){selectedSlot=unsigned(gameMenu.slot());if(std::filesystem::exists(slotPrefix(selectedSlot)+".story"))gameMenu.ask(UI::DeleteSlot);else status=ui.text("保存データがありません。");return;}
+ if(action==UI::DeleteSlot){selectedSlot=unsigned(gameMenu.slot());if(std::filesystem::exists(whj2::saveSlotFile(slotPrefix(selectedSlot))))gameMenu.ask(UI::DeleteSlot);else status=ui.text("保存データがありません。");return;}
 #endif
  if(action==UI::Slot){selectedSlot=displayedSlot(unsigned(gameMenu.focus)%8);
- if(gameMenu.panel==UI::Save){if(std::filesystem::exists(slotPrefix(selectedSlot)+".story")){gameMenu.ask(UI::Slot);return;}save(selectedSlot);}
+ if(gameMenu.panel==UI::Save){if(std::filesystem::exists(whj2::saveSlotFile(slotPrefix(selectedSlot)))){gameMenu.ask(UI::Slot);return;}save(selectedSlot);}
  else if(gameMenu.panel==UI::Load){
   const auto&preview=slotPreview(selectedSlot);
   if(!preview.exists)status=ui.text("保存データがありません。");
@@ -2174,20 +2184,20 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  auto at=slotPreviews.find(slot);if(at!=slotPreviews.end())return at->second;
  SlotPreview preview;
  try{
-  preview.exists=std::filesystem::exists(slotPrefix(slot)+".story");
+  const whj2::SaveSlotReader source(slotPrefix(slot));
+  preview.exists=source.has(".story");
   if(preview.exists){
-   for(auto ext:{".text",".name",".images",".audio",".mixer"})if(!std::filesystem::exists(slotPrefix(slot)+ext))preview.damaged=true;
-   if(!preview.damaged){if(std::filesystem::exists(slotPrefix(slot)+".thumbnail")){
-    const auto stored=qlie::file(slotPrefix(slot)+".thumbnail");
+   for(auto ext:{".text",".name",".images",".audio",".mixer"})if(!source.has(ext))preview.damaged=true;
+   if(!preview.damaged){if(source.has(".thumbnail")){
+    const auto stored=source.read(".thumbnail");
     preview.thumbnail={160,90,whj2::decodeSaveScreenshot(stored.data(),stored.size(),160,90)};
     preview.thumbnail.version.publish();
    }
-    const auto base=slotPrefix(slot);
-    auto textPath=base+".text";
+    const char* textPart=".text";
 #ifdef QLIE_PROFILE_WHJ6
-    if(slot>=FirstAutomaticSlot&&std::filesystem::is_regular_file(base+".caption"))textPath=base+".caption";
+    if(slot>=FirstAutomaticSlot&&source.has(".caption"))textPart=".caption";
 #endif
-    auto content=qlie::file(textPath);
+    auto content=source.read(textPart);
     preview.excerpt=utf8(std::string(content.begin(),content.end()));
    }
   }
@@ -3021,13 +3031,13 @@ controllerKey(e.cbutton.button);
  auto controller=[](Uint8 button){SDL_Event ev{};ev.type=SDL_CONTROLLERBUTTONDOWN;ev.cbutton.button=button;if(SDL_PushEvent(&ev)<0)throw std::runtime_error(SDL_GetError());};
  if(frames==1)controller(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
  if(frames==3){if(gameMenu.panel!=whj2::GameMenu::Load)throw std::runtime_error("R did not open load panel");gameMenu.update(250);controller(SDL_CONTROLLER_BUTTON_A);}
- if(frames==5){if(gameMenu.panel!=whj2::GameMenu::Load||std::filesystem::exists(slotPrefix()+".story"))throw std::runtime_error("Empty slot load changed state");controller(SDL_CONTROLLER_BUTTON_B);}
+ if(frames==5){if(gameMenu.panel!=whj2::GameMenu::Load||std::filesystem::exists(whj2::saveSlotFile(slotPrefix())))throw std::runtime_error("Empty slot load changed state");controller(SDL_CONTROLLER_BUTTON_B);}
  if(frames==7){if(gameMenu.closing())continue;controller(SDL_CONTROLLER_BUTTON_A);}
  if(frames==14){gestureStory=story.save();controller(SDL_CONTROLLER_BUTTON_B);}
  if(frames==16){if(!hidden||story.save()!=gestureStory||menu)throw std::runtime_error("B did not hide text in place");controller(SDL_CONTROLLER_BUTTON_A);}
  if(frames==18){if(hidden||story.save()!=gestureStory)throw std::runtime_error("A did not restore text in place");controller(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);}
- if(frames==20){if(gameMenu.panel!=whj2::GameMenu::Save||std::filesystem::exists(slotPrefix()+".story"))throw std::runtime_error("L saved without slot confirmation");gameMenu.update(250);snapshot("save-menu.bmp");touch(.25f,.25f);}
- if(frames==22){touchSavedStory=qlie::file(slotPrefix()+".story");touchSavedText=text;controller(SDL_CONTROLLER_BUTTON_B);}
+ if(frames==20){if(gameMenu.panel!=whj2::GameMenu::Save||std::filesystem::exists(whj2::saveSlotFile(slotPrefix())))throw std::runtime_error("L saved without slot confirmation");gameMenu.update(250);snapshot("save-menu.bmp");touch(.25f,.25f);}
+ if(frames==22){touchSavedStory=whj2::SaveSlotReader(slotPrefix()).read(".story");touchSavedText=text;controller(SDL_CONTROLLER_BUTTON_B);}
  if(frames==23){if(gameMenu.closing())continue;controller(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);}
  if(frames==24){if(gameMenu.panel!=whj2::GameMenu::Load)throw std::runtime_error("R did not open load");gameMenu.update(250);snapshot("load-menu.bmp");controller(SDL_CONTROLLER_BUTTON_A);}
  if(frames==25){if(!gameMenu.asking)throw std::runtime_error("Load confirmation missing");controller(SDL_CONTROLLER_BUTTON_A);}
@@ -3057,7 +3067,7 @@ controllerKey(e.cbutton.button);
  if(frames==50){if(normalSkip)throw std::runtime_error("ZR did not stop at unread page");controller(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);}
  if(frames==52){gameMenu.update(250);controller(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);}
  if(frames==54){if(gameMenu.page!=1)throw std::runtime_error("Save page navigation");controller(SDL_CONTROLLER_BUTTON_A);}
- if(frames==56){if(!std::filesystem::exists(slotPrefix(9)+".story"))throw std::runtime_error("Slot 9 missing");controller(SDL_CONTROLLER_BUTTON_B);}
+ if(frames==56){if(!std::filesystem::exists(whj2::saveSlotFile(slotPrefix(9))))throw std::runtime_error("Slot 9 missing");controller(SDL_CONTROLLER_BUTTON_B);}
  if(frames==57){if(gameMenu.closing())continue;controller(SDL_CONTROLLER_BUTTON_Y);}
  if(frames==58)controller(SDL_CONTROLLER_BUTTON_A);
  if(frames==60){if(!gameMenu.asking||done)throw std::runtime_error("Quit bypassed confirmation");snapshot("confirmation.bmp");controller(SDL_CONTROLLER_BUTTON_B);}

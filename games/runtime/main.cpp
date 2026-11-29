@@ -188,7 +188,7 @@ struct Frontend {
  std::unique_ptr<whj2::ProgressWriter> progressWriter;
  std::unique_ptr<whj2::Audio>audio;
  std::unique_ptr<whj2::SceneImages>images;
- std::unique_ptr<whj2::AssetReadAhead>readAhead,soundReadAhead;
+ std::unique_ptr<whj2::AssetReadAhead>readAhead,soundReadAhead,videoReadAhead;
  std::unique_ptr<whj2::SceneTransition>transition;
  whj2::SentenceWait sentenceWait;
  whj2::AutoPlay autoPlay;
@@ -203,6 +203,13 @@ struct Frontend {
  std::vector<std::string> pendingSceneAssets;
  qlie::Bytes outgoingScene;
  bool checkedOutgoingScene=false;
+ struct OutgoingStoryFrame {
+  std::unique_ptr<whj2::SceneImages> images;
+  std::string speaker;
+  bool hidden=false;
+ };
+ std::optional<OutgoingStoryFrame> outgoingStoryFrame;
+ bool storyFrameHadVideo=false;
 
  std::chrono::steady_clock::time_point pendingSceneSince;
  bool lastFrameHadOverlay=false;
@@ -454,6 +461,8 @@ struct Frontend {
  readAhead=std::make_unique<whj2::AssetReadAhead>(1,"asset-read-ahead",game_profile::sceneReadAheadBytes);
  soundReadAhead=std::make_unique<whj2::AssetReadAhead>(2,"audio-decode",48u*1024*1024,whj2::AssetReadAhead::Priority::Background);
  images->setReadAhead(readAhead.get());audio->setReadAhead(soundReadAhead.get());
+ videoReadAhead=std::make_unique<whj2::AssetReadAhead>(3,"story-video");
+ images->setVideoReadAhead(videoReadAhead.get());
  messageText=std::make_unique<whj2::MessageText>(assets,true);
  messageCursor=std::make_unique<whj2::SceneImages>(assets);
  messageCursor->command("^ui_cursor,file:avg/window/Click.b,x:1070,y:670,pri:1550,motion:None");
@@ -545,6 +554,9 @@ struct Frontend {
  progressWriter.reset();
  movie->setReadAhead(nullptr);
  audio->setReadAhead(nullptr);
+ outgoingStoryFrame.reset();
+ images->clear();
+ videoReadAhead.reset();
  readAhead.reset();
  soundReadAhead.reset();
 #ifdef WHJ2_WITH_GPU
@@ -863,10 +875,10 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  }
  void applySettings(bool persist=true){
  audio->setUserGains(settings.gains());updateVoiceGains();images->setWindowAlpha(unsigned(settings.get("WindowAlpha")));messageText->setSpeed(settings.get("TextSpeed"));if(!text.empty())refreshMessage();if(persist)qlie::write_file(saveDir+"/settings.cfg",settings.save());gameMenu.settingsDirty=false;}
- void drawDialogueSpeaker(){
-  if(images->messageVisible()){
-   const auto style=images->speakerStyle();
-   line(whj2::messageDisplayName(name),style.x,style.y,style.size,style.color,nullptr,GlyphFace::Dialogue);
+ void drawDialogueSpeaker(const whj2::SceneImages& display,const std::string& speaker){
+  if(display.messageVisible()){
+   const auto style=display.speakerStyle();
+   line(whj2::messageDisplayName(speaker),style.x,style.y,style.size,style.color,nullptr,GlyphFace::Dialogue);
   }
  }
  void drawGlyph(uint32_t cp,int x,int y,unsigned width,unsigned height,uint32_t color,
@@ -1086,6 +1098,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  void resetOutgoingScene(){outgoingScene.clear();checkedOutgoingScene=false;}
  void cancelPendingScene(){
   resetOutgoingScene();
+  outgoingStoryFrame.reset();storyFrameHadVideo=false;
   for(const auto&key:pendingSceneAssets)readAhead->discard(key);
   pendingSceneAssets.clear();
   pendingScene.reset();
@@ -1254,7 +1267,11 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
                  ms,capture,end.ready-start.ready,end.waited-start.waited,end.urgent-start.urgent,end.cold-start.cold);
    }
  } timing{qlie::diagnostics?readAhead.get():nullptr,readAhead->stats(),qlie::diagnostics?LoadClock::now():LoadClock::time_point{}};
- if(!resume){resetOutgoingScene();setMessageCursor("None");recordCurrentRead();audio->discardQueued(3);currentPageKey.clear();images->beginPage();pendingBody.clear();pendingSpeaker.clear();pendingVoice.clear();pendingHistoryStack=false;}
+ if(storyFrameHadVideo&&!outgoingStoryFrame&&!pendingScene)
+  outgoingStoryFrame.emplace(OutgoingStoryFrame{images->makePresentationCopy(),name,hidden});
+ if(!resume){
+  resetOutgoingScene();setMessageCursor("None");recordCurrentRead();audio->discardQueued(3);currentPageKey.clear();images->beginPage();pendingBody.clear();pendingSpeaker.clear();pendingVoice.clear();pendingHistoryStack=false;
+ }
  auto&body=pendingBody;auto&speaker=pendingSpeaker;auto&voiceId=pendingVoice;
  for(unsigned guard=0;guard<10000;guard++){
  auto e=pendingScene?std::move(*pendingScene):story.next();
@@ -1461,6 +1478,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  resetOutgoingScene();
  story.state.vars.erase("__history_continue");audio->stopAll();clearBackgroundVoice();
  images->setAlternateMessageWindow(story.state.vars.count("__avg2_active")!=0);
+ outgoingStoryFrame.reset();storyFrameHadVideo=false;
  images->clear();
  syncScenePan();
  transition->reset();
@@ -1869,6 +1887,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #endif
   name=std::move(saved.name);
   readAhead->retain({});
+ images->stopVideos();
   readAhead->retire(std::move(images));
   readAhead->retire(std::move(transition));
   images=std::move(preparedScene->images);
@@ -1876,6 +1895,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   syncScenePan();
   transition=std::move(preparedScene->transition);
   images->setReadAhead(readAhead.get());
+ images->setVideoReadAhead(videoReadAhead.get());
   transition->setReadAhead(readAhead.get());
   if(game_profile::story.legacyAvg){
    // Older saves could retain a media layer after its script object was deleted.
@@ -1968,7 +1988,8 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  else if(action==whj2::TitleScreen::Back)title->setExtraPage(false);
  else if(action==whj2::TitleScreen::Quit)performUi(whj2::GameMenu::Quit);
  else QLIE_LOG_LINE(<<"PENDING-TITLE extra modes\n");
- }else if(story.state.awaiting){if(choiceScreen->confirm())uiSound("Sys_OnClick");
+ }else if(outgoingStoryFrame)return;
+ else if(story.state.awaiting){if(choiceScreen->confirm())uiSound("Sys_OnClick");
  }else {if(sentenceWait.blocksClick())return;
  if(settings.get("ClickVoiceStop"))audio->volume(3,0,250,true);
  if(messageText->reveal()){auto action=sentenceWait.prewaiting()?sentenceWait.confirm():whj2::SentenceWait::None;refreshMessage();if(action==whj2::SentenceWait::Next)next();else if(action==whj2::SentenceWait::Resume)next(true);return;}
@@ -2368,7 +2389,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  fieldRequested=false;
  SDL_UpdateTexture(texture,nullptr,display,1280*4);SDL_RenderClear(renderer);SDL_RenderCopy(renderer,texture,nullptr,nullptr);framePacer.wait();SDL_RenderPresent(renderer);fpsDisplay.presented(SDL_GetTicks64());}
 #ifdef WHJ2_WITH_GPU
- void composeNative(const whj2::RenderQueue*scene,bool liveTitle=false){
+ void composeNative(const whj2::RenderQueue*scene,bool liveTitle=false,const OutgoingStoryFrame* continuing=nullptr){
  if(sceneSkipRunning()){gpu->begin(0xff000000u);drawSceneSkip(*frameTarget);}
  else if(gameMenu.coversScene()){gpu->begin(0xff000000u);drawPanel();}
  else if(extrasVisible()){
@@ -2394,28 +2415,30 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    else title->draw(*frameTarget,liveTitle);
   }
   else{
-   scene->draw(*frameTarget,1280,720);transition->blend(*frameTarget);
-   if(!hidden&&gameMenu.panel!=whj2::GameMenu::History){
-    images->drawMessages(*frameTarget);drawDialogueSpeaker();
-    if(messageCursorMotion!="None")messageCursor->draw(*frameTarget);
-    if(story.state.awaiting)choiceScreen->draw(*frameTarget);
-    images->drawFaces(*frameTarget);if(images->messageVisible()){gameMenu.drawAutoButton(*frameTarget,autoPlay.enabled);gameMenu.drawSkipButton(*frameTarget,normalSkip);}
+   scene->draw(*frameTarget,1280,720);
+   if(!continuing)transition->blend(*frameTarget);
+   const auto& display=continuing?*continuing->images:*images;
+   if(!(continuing?continuing->hidden:hidden)&&gameMenu.panel!=whj2::GameMenu::History){
+    display.drawMessages(*frameTarget);drawDialogueSpeaker(display,continuing?continuing->speaker:name);
+    if(!continuing&&messageCursorMotion!="None")messageCursor->draw(*frameTarget);
+    if(!continuing&&story.state.awaiting)choiceScreen->draw(*frameTarget);
+    display.drawFaces(*frameTarget);if(display.messageVisible()){gameMenu.drawAutoButton(*frameTarget,autoPlay.enabled);gameMenu.drawSkipButton(*frameTarget,normalSkip);}
    }
    drawUpperMenu(*frameTarget);
   }
   if(gameMenu.visible())drawPanel();
  }
  }
- void drawNative(const whj2::RenderQueue*scene){
+ void drawNative(const whj2::RenderQueue*scene,const OutgoingStoryFrame* continuing=nullptr){
  if(uiGlyphs.size()>1024)uiGlyphs.clear();
  if(const auto shade=menuFadeShade()){
   frameTarget=gpu.get();gpu->begin(*shade?0xffffffffu:0xff000000u);
- }else if(!gameMenu.coversScene()&&(transition->needsCanvas()||transition->needsTarget())){
+ }else if(!continuing&&!gameMenu.coversScene()&&(transition->needsCanvas()||transition->needsTarget())){
   composeCpu(true,scene);
   gpu->begin(pixels);frameTarget=gpu.get();
   if(fieldRequested)frameTarget->requestFieldPresentation();
  }else{
-  frameTarget=gpu.get();composeNative(scene,true);
+  frameTarget=gpu.get();composeNative(scene,true,continuing);
  }
 #ifdef QLIE_PROFILE_WHJ6
  if(opening&&openingTitleReady)
@@ -2428,7 +2451,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  if(auto stamp=gpu->present(fpsVisible)){fpsDisplay.presented(*stamp);movie->presented();}
  }
 #endif
- void composeCpu(bool liveVideo=false,const whj2::RenderQueue*scene=nullptr){
+ void composeCpu(bool liveVideo=false,const whj2::RenderQueue*scene=nullptr,const OutgoingStoryFrame* continuing=nullptr){
  fieldRequested=false;
  if(sceneSkipRunning()){clearMenuFrame(0);drawSceneSkip(pixels);return;}
  if(gameMenu.coversScene()){clearMenuFrame(0);drawPanel();return;}
@@ -2453,7 +2476,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  if(!menu){
   if(scene){scene->draw(pixels,1280,720);fieldRequested=scene->usesFieldPresentation();}
   else fieldRequested=images->drawScene(pixels,liveVideo);
-  transition->captureTarget(pixels);fieldRequested=transition->blend(pixels)||fieldRequested;
+  if(!continuing){transition->captureTarget(pixels);fieldRequested=transition->blend(pixels)||fieldRequested;}
  }
  if(menu){
   if(titleStarting&&!game_profile::title.exitUsesMotions){
@@ -2467,11 +2490,14 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #endif
    title->draw(pixels,liveVideo);
   }
- }else if(!hidden&&gameMenu.panel!=whj2::GameMenu::History){images->drawMessages(pixels);
- drawDialogueSpeaker();
- if(messageCursorMotion!="None")messageCursor->draw(pixels);
- if(story.state.awaiting)choiceScreen->draw(pixels);
- }if(!menu&&!hidden&&gameMenu.panel!=whj2::GameMenu::History){images->drawFaces(pixels);if(images->messageVisible()){gameMenu.drawAutoButton(pixels,autoPlay.enabled);gameMenu.drawSkipButton(pixels,normalSkip);}}
+ }else if(!(continuing?continuing->hidden:hidden)&&gameMenu.panel!=whj2::GameMenu::History){
+  const auto& display=continuing?*continuing->images:*images;
+  display.drawMessages(pixels);drawDialogueSpeaker(display,continuing?continuing->speaker:name);
+  if(!continuing&&messageCursorMotion!="None")messageCursor->draw(pixels);
+  if(!continuing&&story.state.awaiting)choiceScreen->draw(pixels);
+  display.drawFaces(pixels);
+  if(display.messageVisible()){gameMenu.drawAutoButton(pixels,autoPlay.enabled);gameMenu.drawSkipButton(pixels,normalSkip);}
+ }
  if(!menu)drawUpperMenu(pixels);
  if(gameMenu.visible())drawPanel();
  }
@@ -2512,9 +2538,9 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    pixels[i+3]=255;
   }
  }
- void composeMenuFrame(bool liveVideo,const whj2::RenderQueue*scene=nullptr){
+ void composeMenuFrame(bool liveVideo,const whj2::RenderQueue*scene=nullptr,const OutgoingStoryFrame* continuing=nullptr){
   if(const auto shade=menuFadeShade()){fieldRequested=false;clearMenuFrame(*shade);}
-  else composeCpu(liveVideo,scene);
+  else composeCpu(liveVideo,scene,continuing);
   drawMenuFade(pixels);
  }
  qlie::Bytes captureMenuFrame(){
@@ -2527,39 +2553,52 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  }
  void draw(){if constexpr (qlie::diagnostics) panelDraws=0;
  const bool overlay=gameMenu.visible()||upperMenu->visible()||menuFade.has_value();
- // While waiting for media, repaint only to show or remove an overlay.
+ const bool storyScreen=!menu&&opening!=1&&!movie->hasFrame()&&!sceneSkipRunning()&&!gameMenu.coversScene()&&!extrasVisible()&&!menuFadeShade();
+ const bool canContinue=storyScreen&&!movie->loading()&&outgoingStoryFrame&&
+                        images->syncContinuingVideos(*outgoingStoryFrame->images);
  const bool waitingForMedia=movie->loading()||pendingScene;
- if(waitingForMedia&&!overlay&&!lastFrameHadOverlay){framePacer.wait();return;}
+ if(waitingForMedia&&!overlay&&!lastFrameHadOverlay&&!canContinue){framePacer.wait();return;}
  std::optional<whj2::RenderQueue> scene;
- if(!menu&&opening!=1&&!movie->hasFrame()&&!sceneSkipRunning()&&!gameMenu.coversScene()&&!extrasVisible()&&!menuFadeShade()){
+ const OutgoingStoryFrame* continuing=nullptr;
+ if(storyScreen){
   bool masks=false,videoSurfaces=false;
+  if(!(pendingScene&&canContinue)){
 #ifdef WHJ2_WITH_GPU
-  if(gpu&&gpu->nativePresentation()&&!transition->needsCanvas()&&!transition->needsTarget()){
-   masks=gpu->supportsMasks();
-   videoSurfaces=gpu->supportsVideoSurfaces();
-  }
+   if(gpu&&gpu->nativePresentation()&&!transition->needsCanvas()&&!transition->needsTarget()){
+    masks=gpu->supportsMasks();
+    videoSurfaces=gpu->supportsVideoSurfaces();
+   }
 #endif
-  scene.emplace(images->captureStoryQueue(masks,videoSurfaces));
-  // A cold decoder has no image yet. Keep the display and transition target
-  // intact until every visible video layer can contribute its first frame.
-  if(scene->waitingForVideoFrame()){
-   images->takeShownFiles();
-   framePacer.wait();
-   return;
+   scene.emplace(images->captureStoryQueue(masks,videoSurfaces));
+   if(scene->waitingForVideoFrame())images->takeShownFiles();
   }
+  if(canContinue&&(!scene||scene->waitingForVideoFrame())){
+   continuing=&*outgoingStoryFrame;
+#ifdef WHJ2_WITH_GPU
+   if(gpu&&gpu->nativePresentation()){masks=gpu->supportsMasks();videoSurfaces=gpu->supportsVideoSurfaces();}
+#endif
+   scene.emplace(continuing->images->captureQueue(masks,videoSurfaces));
+  }
+  if(scene->waitingForVideoFrame()){framePacer.wait();return;}
  }
  lastFrameHadOverlay=overlay;
 #ifdef WHJ2_WITH_GPU
  if(gpu&&gpu->nativePresentation()){
-  drawNative(scene?&*scene:nullptr);
-  if(scene)images->storyFramePresented(SDL_GetTicks64());
-  return;
- }
+  drawNative(scene?&*scene:nullptr,continuing);
+ }else
 #endif
- composeMenuFrame(true,scene?&*scene:nullptr);
- present();
- if(scene)images->storyFramePresented(SDL_GetTicks64());
- movie->presented();
+ {
+  composeMenuFrame(true,scene?&*scene:nullptr,continuing);
+  present();movie->presented();
+ }
+ if(scene&&!continuing){
+  images->storyFramePresented(SDL_GetTicks64());
+  storyFrameHadVideo=scene->videoSampleCount()!=0;
+  outgoingStoryFrame.reset();
+ }else if(menu||movie->hasFrame()||sceneSkipRunning()){
+  storyFrameHadVideo=false;
+  outgoingStoryFrame.reset();
+ }
  }
  void snapshot(const std::string&name){SDL_Surface*surface=SDL_CreateRGBSurfaceFrom(pixels.data(),1280,720,32,1280*4,0x00ff0000,0x0000ff00,0x000000ff,0xff000000);
  if(!surface||SDL_SaveBMP(surface,(saveDir+"/"+name).c_str()))throw std::runtime_error("Cannot save screenshot");
@@ -2730,18 +2769,24 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   updateTitleAudio(double(now-lastUpdate));
  }
  if(cgOpening)openCg();
- if(!menu&&!pendingScene&&!movie->playing()&&!gameMenu.visible()&&!upperMenu->visible()&&!menuFadeLocksInput()&&!sceneSkipRunning()){
- images->update(double(now-lastUpdate),now);
- sentenceWait.elapseSkip(double(now-lastUpdate));
- if(story.state.awaiting){choiceScreen->update(double(now-lastUpdate));int chosen=choiceScreen->takeConfirmed();if(chosen>=0){story.choose(unsigned(chosen));if(!sceneSkipActive())next();}}
- messageText->update(double(now-lastUpdate));if(messageText->visible()!=lastMessageVisible)refreshMessage();
- transition->update(double(now-lastUpdate));
- autoPlay.tick(double(now-lastUpdate),messageText->visible(),settings.get("AutoTextWait"),settings.get("TextSpeed"),messageText->timedCharacters(autoPlay.countedGlyphs(),messageText->visible()));
- auto waitAction=normalSkip?whj2::SentenceWait::None:sentenceWait.tick(double(now-lastUpdate),audio->playing(3));
- if(waitAction==whj2::SentenceWait::None&&sentenceWait.waitingForMessage()&&autoPlay.ready(messageText->finished(),audio->playing(3),settings.get("AutoPlayVoiceWait")))waitAction=sentenceWait.force();
- if(waitAction==whj2::SentenceWait::Next)next();else if(waitAction==whj2::SentenceWait::Resume)next(true);
- playSceneSounds();
-}
+ if(!menu&&!movie->playing()&&!gameMenu.visible()&&!upperMenu->visible()&&!menuFadeLocksInput()&&!sceneSkipRunning()){
+  const double elapsed=double(now-lastUpdate);
+  if(outgoingStoryFrame)outgoingStoryFrame->images->update(elapsed,now);
+  if(!pendingScene){
+   images->update(elapsed,now);
+   if(!outgoingStoryFrame){
+    sentenceWait.elapseSkip(elapsed);
+    if(story.state.awaiting){choiceScreen->update(elapsed);int chosen=choiceScreen->takeConfirmed();if(chosen>=0){story.choose(unsigned(chosen));if(!sceneSkipActive())next();}}
+    messageText->update(elapsed);if(messageText->visible()!=lastMessageVisible)refreshMessage();
+    transition->update(elapsed);
+    autoPlay.tick(elapsed,messageText->visible(),settings.get("AutoTextWait"),settings.get("TextSpeed"),messageText->timedCharacters(autoPlay.countedGlyphs(),messageText->visible()));
+    auto waitAction=normalSkip?whj2::SentenceWait::None:sentenceWait.tick(elapsed,audio->playing(3));
+    if(waitAction==whj2::SentenceWait::None&&sentenceWait.waitingForMessage()&&autoPlay.ready(messageText->finished(),audio->playing(3),settings.get("AutoPlayVoiceWait")))waitAction=sentenceWait.force();
+    if(waitAction==whj2::SentenceWait::Next)next();else if(waitAction==whj2::SentenceWait::Resume)next(true);
+   }
+   playSceneSounds();
+  }
+ }
 #ifdef __SWITCH__
  if(!appletMainLoop()){done=true;
  break;
@@ -2802,7 +2847,7 @@ controllerKey(e.cbutton.button);
  const bool resumedScene=!done&&!menuFadeLocksInput()&&resumeSceneCommand();
  if(!done)advanceSceneSkip();
  if(!menuFadeLocksInput())recordCurrentRead();
- if(normalSkip&&!menuFadeLocksInput()&&!resumedScene&&!pendingScene&&!menu&&!gameMenu.visible()&&!upperMenu->visible()&&!movie->playing()&&!story.state.awaiting){hidden=false;if(messageText->reveal())refreshMessage();auto action=sentenceWait.skip();if(action!=whj2::SentenceWait::None){transition->reset();next(action==whj2::SentenceWait::Resume);}}
+ if(normalSkip&&!menuFadeLocksInput()&&!resumedScene&&!pendingScene&&!outgoingStoryFrame&&!menu&&!gameMenu.visible()&&!upperMenu->visible()&&!movie->playing()&&!story.state.awaiting){hidden=false;if(messageText->reveal())refreshMessage();auto action=sentenceWait.skip();if(action!=whj2::SentenceWait::None){transition->reset();next(action==whj2::SentenceWait::Resume);}}
  if(!menuFadeLocksInput())updateMessageCursor(double(now-lastUpdate));
  lastUpdate=now;
 #ifdef QLIE_PROFILE_WHJ6

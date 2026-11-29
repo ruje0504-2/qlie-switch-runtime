@@ -158,6 +158,7 @@ struct JpegAnimation {
  std::shared_ptr<const Image> decoded;
  std::string prefetchKey;
  std::optional<size_t> pendingFrame;
+ AssetReadAhead* pendingPrefetchWorker=nullptr;
  JpegAnimation(qlie::Bytes bytes,bool repeat):data(std::move(bytes)),loop(repeat){
   auto number=[&](size_t p){return uint32_t(data[p])|(uint32_t(data[p+1])<<8)|(uint32_t(data[p+2])<<16)|(uint32_t(data[p+3])<<24);};
   if(data.size()<64||std::memcmp(data.data()+12,"SOUND",5)||std::memcmp(data.data()+32,"MOVIE",5)||number(24)||number(28))
@@ -186,8 +187,9 @@ struct JpegAnimation {
    offset+=jpeg;
   }
  }
- void cancelPrefetch(AssetReadAhead* worker){
-  if(worker&&pendingFrame)worker->discard(prefetchKey);
+ void cancelPrefetch(){
+  if(pendingPrefetchWorker)pendingPrefetchWorker->discard(prefetchKey);
+  pendingPrefetchWorker=nullptr;
   pendingFrame.reset();
  }
  const std::shared_ptr<const Image>&at(double ms,AssetReadAhead* worker=nullptr){
@@ -196,9 +198,9 @@ struct JpegAnimation {
   const auto index=std::min(frames.size()-1,size_t(elapsed*frames.size()/duration));
   if(!decoded||frames[index]!=frames[frameIndex]){
    std::shared_ptr<const Image> picture;
-   if(worker&&pendingFrame&&frames[*pendingFrame]==frames[index])
-    if(auto ready=worker->takeReady(prefetchKey))picture=std::move(ready->bitmap);
-   cancelPrefetch(worker);
+   if(pendingFrame&&frames[*pendingFrame]==frames[index])
+    if(auto ready=pendingPrefetchWorker->takeReady(prefetchKey))picture=std::move(ready->bitmap);
+   cancelPrefetch();
    // Preserve the exact frame when the clock jumps or a worker misses its deadline.
    if(!picture){
     const auto [start,length]=frames[index];
@@ -221,6 +223,7 @@ struct JpegAnimation {
      return ready;
     });
     pendingFrame=next;
+    pendingPrefetchWorker=worker;
    }
   }
   return decoded;
@@ -395,6 +398,7 @@ struct EmbeddedVideo {
  std::shared_ptr<const Image> shown;
  std::optional<uint64_t> shownTick;
  std::optional<uint64_t> pendingTick;
+ AssetReadAhead* pendingWorker=nullptr;
  std::string key;
  bool audible=false;
  explicit EmbeddedVideo(std::shared_ptr<const qlie::Bytes> bytes,std::string source)
@@ -403,17 +407,19 @@ struct EmbeddedVideo {
   if(frame)shown=std::move(frame);
   shownTick=tick;audible=decoder->audible;
  }
- void cancel(AssetReadAhead*worker){
-  if(pendingTick&&worker)worker->discard(key);
+ void cancel(){
+  if(pendingWorker)pendingWorker->discard(key);
+  pendingWorker=nullptr;
   pendingTick.reset();
  }
  std::shared_ptr<const Image> at(double ms,bool live,bool nativeVideo,bool loop,AssetReadAhead*worker=nullptr,bool async=true,bool exact=false){
   const auto tick=uint64_t(std::max(0.,ms)*60/1000);
   if(pendingTick){
-   auto ready=live&&async?worker->takeReady(key):worker->take(key);
+   auto ready=live&&async?pendingWorker->takeReady(key):pendingWorker->take(key);
    if(!ready)return exact&&shownTick!=tick?nullptr:shown;
    install(std::move(ready->bitmap),*pendingTick);
    pendingTick.reset();
+   pendingWorker=nullptr;
   }
   if(shownTick==tick)return shown;
   if(!live||!worker||!async){
@@ -427,6 +433,7 @@ struct EmbeddedVideo {
    return ready;
   },true);
   pendingTick=tick;
+  pendingWorker=worker;
   return exact?nullptr:shown;
  }
 };
@@ -594,7 +601,7 @@ struct Composite {
   // Each clip owns its compressed input, independent of the cached composite.
   // The renderer holds its own reference to any frame still submitted to the GPU.
   if(worker)for(auto&entry:clips){
-   entry.second->cancel(worker);
+   entry.second->cancel();
    worker->retire(std::move(entry.second));
   }
   clips.clear();
@@ -649,7 +656,7 @@ struct Composite {
  EmbeddedVideo&videoClip(size_t index,const Element&element,AssetReadAhead*worker)const{
   auto&clip=clips[index];
   if(clip&&clip->decoder->bytes!=element.video){
-   clip->cancel(worker);
+   clip->cancel();
    if(worker)worker->retire(std::move(clip));
    else clip.reset();
   }
@@ -1415,7 +1422,7 @@ void SceneImages::clearComposites(){
   auto& object=*entry.second;
   if(!object.members.empty())
    if(const auto& jpeg=object.members.front().jpegAnimation;jpeg&&!jpeg->loop)
-    jpeg->cancelPrefetch(readAhead);
+    jpeg->cancelPrefetch();
   if(object.hasVideo){
    readAhead->discard(qlie::canonical(entry.first));
    object.closeVideoClips(readAhead);
@@ -2278,12 +2285,18 @@ void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool
  const float ax=imageAnchor(x,"right"),ay=imageAnchor(y,"bottom");
  // Shared composite instances can be sampled at different times in one frame.
  // Keep those ordered on the caller, and queue ordinary single-owner playback.
- const bool asyncVideo=l->composite&&l->composite.use_count()<=2&&
-  (!l->replacementVideo||l->replacementVideo.use_count()<=2);
+ const auto sharedInView=[&](const auto& asset){
+  return asset&&asset.use_count()>2&&std::any_of(sorted.begin(),sorted.end(),[&](const auto*other){
+   return other!=l&&(other->composite==asset||other->replacementVideo==asset||other->extension==asset);
+  });
+ };
+ const bool asyncVideo=l->composite&&!sharedInView(l->composite)&&!sharedInView(l->replacementVideo);
+ // The active clip and the incoming first frame use independent worker queues.
+ auto* videoWorker=videoReadAhead&&l->videoStart==VideoStart::None?videoReadAhead:readAhead;
  const bool filmLayer=l->composite&&l->composite->standaloneVideo;
  const auto alpha=get(l,"alpha",255);
  if(filmLayer&&alpha<=0)continue;
- auto film=filmLayer?l->composite->standaloneFrame(l->milliseconds,liveVideo,queue.supportsVideoSurfaces(),readAhead,asyncVideo,startingVideo):nullptr;
+ auto film=filmLayer?l->composite->standaloneFrame(l->milliseconds,liveVideo,queue.supportsVideoSurfaces(),videoWorker,asyncVideo,startingVideo):nullptr;
  if(filmLayer){
   queue.sampleVideo(bool(film));
   noteVideoStart();
@@ -2376,7 +2389,7 @@ void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool
   if(messageLayer&&!legacyWindow)messageSurface=l->pixels.get();
   const float opacity=legacyWindow?alpha*windowAlpha/255.f:alpha;
   const auto videoSamples=queue.videoSampleCount();
-  l->composite->enqueue(queue,l->milliseconds,m==l->params.end()?"":m->second,placement,get(l,"pri",0),opacity,uint32_t(get(l,"addcolor",0)),uint32_t(get(l,"mulcolor",0xffffff)),blendMode,l->params.count("@portrait")?l->pixels.get():nullptr,messageSurface,windowAlpha,uiSlots.empty()?nullptr:&uiSlots,&external,spatial?&matrix:nullptr,textureFilter,liveVideo,readAhead,asyncVideo,l->replacementVideo.get(),startingVideo);
+  l->composite->enqueue(queue,l->milliseconds,m==l->params.end()?"":m->second,placement,get(l,"pri",0),opacity,uint32_t(get(l,"addcolor",0)),uint32_t(get(l,"mulcolor",0xffffff)),blendMode,l->params.count("@portrait")?l->pixels.get():nullptr,messageSurface,windowAlpha,uiSlots.empty()?nullptr:&uiSlots,&external,spatial?&matrix:nullptr,textureFilter,liveVideo,videoWorker,asyncVideo,l->replacementVideo.get(),startingVideo);
   if(queue.videoSampleCount()!=videoSamples)noteVideoStart();
   // Legacy AVG renders MessageText independently of WindowFrame.
   if(legacyWindow&&l->pixels)
@@ -2480,6 +2493,40 @@ std::unique_ptr<SceneImages> SceneImages::makeRestoreTarget()const{
  // Bitmap pixels are immutable. Live layers, decoders and speculative
  // requests never become part of the worker's restore target.
  return std::unique_ptr<SceneImages>(new SceneImages(*this,RestoreTarget{}));
+}
+SceneImages::SceneImages(const SceneImages&live,PresentationTarget)
+ :windowAlpha(live.windowAlpha),waveformCursor(live.waveformCursor),
+  extensionPositions(live.extensionPositions),hasCamera(live.hasCamera),
+  assets(live.assets),canvas(live.canvas),eyecatchFilm(live.eyecatchFilm),layers(live.layers),
+  readAhead(live.readAhead),videoReadAhead(live.videoReadAhead),prefetchNativeVideo(live.prefetchNativeVideo),
+  panLayer(live.panLayer),panExtentX(live.panExtentX),panExtentY(live.panExtentY),panX(live.panX),panY(live.panY){}
+std::unique_ptr<SceneImages> SceneImages::makePresentationCopy()const{
+ return std::unique_ptr<SceneImages>(new SceneImages(*this,PresentationTarget{}));
+}
+bool SceneImages::syncContinuingVideos(const SceneImages& outgoing){
+ for(auto& [name,layer]:layers){
+  const auto& composite=layer.composite;
+  const auto& replacement=layer.replacementVideo;
+  if(!(composite&&composite->hasVideo)&&!replacement)continue;
+  if(layer.videoStart!=VideoStart::None){
+   // A restart can seek the same decoder. Avoid sampling it at the outgoing
+   // clock while its opening picture is being prepared.
+   for(const auto& entry:outgoing.layers){
+    const auto& previous=entry.second;
+    if((composite&&composite->hasVideo&&composite==previous.composite)||
+       (replacement&&replacement==previous.replacementVideo))return false;
+   }
+   continue;
+  }
+  const auto old=outgoing.layers.find(name);
+  if(old!=outgoing.layers.end()&&old->second.composite==composite&&
+     old->second.replacementVideo==replacement&&old->second.params==layer.params)
+   layer.milliseconds=old->second.milliseconds;
+ }
+ return true;
+}
+void SceneImages::stopVideos(){
+ for(auto& entry:composites)entry.second->closeVideoClips(readAhead);
 }
 void SceneImages::restore(const qlie::Bytes&b){StateReader r{b};
  auto version=r.str();bool v7=version=="WHJ2-images-7",v6=v7||version=="WHJ2-images-6",v5=v6||version=="WHJ2-images-5",v4=v5||version=="WHJ2-images-4",v3=v4||version=="WHJ2-images-3";

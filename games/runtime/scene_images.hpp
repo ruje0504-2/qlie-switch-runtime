@@ -52,11 +52,14 @@ class SceneImages {
  std::map<std::string,Layer>layers;std::map<std::string,std::map<std::string,std::string>>templates;std::map<std::string,std::shared_ptr<const Image>>cache;
  std::map<std::string,std::shared_ptr<Composite>>composites;
  AssetReadAhead*readAhead=nullptr;
+ AssetReadAhead*videoReadAhead=nullptr;
  bool prefetchNativeVideo=false;
  std::string panLayer;
  float panExtentX=0,panExtentY=0,panX=0,panY=0;
  struct RestoreTarget {};
+ struct PresentationTarget {};
  SceneImages(const SceneImages&,RestoreTarget);
+ SceneImages(const SceneImages&,PresentationTarget);
  std::shared_ptr<const Image> loadBitmap(const std::string&);
  std::shared_ptr<Composite> sceneComposite(const std::string&);
  bool needsWarmFile(const std::string&,bool upcoming)const;
@@ -80,6 +83,7 @@ class SceneImages {
 public:
  explicit SceneImages(qlie::Assets&,std::array<unsigned,2> sceneSize={1280,720});
  void setReadAhead(AssetReadAhead*loader){readAhead=loader;}
+ void setVideoReadAhead(AssetReadAhead*loader){videoReadAhead=loader;}
  void setNativeVideoSurfaces(bool enable){prefetchNativeVideo=enable;}
  struct CharacterPrefixes {
   struct Portrait {
@@ -141,6 +145,9 @@ public:
  void uiExternal(const std::string&layer,unsigned index,float value);
  qlie::Bytes save()const;void restore(const qlie::Bytes&);
  std::unique_ptr<SceneImages> makeRestoreTarget()const;
+ std::unique_ptr<SceneImages> makePresentationCopy()const;
+ bool syncContinuingVideos(const SceneImages& outgoing);
+ void stopVideos();
  std::vector<SceneSoundEvent> takeSoundEvents();
  void update(double milliseconds,uint64_t now=0);
  bool command(const std::string&,bool startVideoOnPresentation=false);

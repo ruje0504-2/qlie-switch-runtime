@@ -145,6 +145,16 @@ static AVCodecContext *decoder(AVFormatContext *f,int index,KVideo *owner,KVideo
 int kvideo_is_container(const uint8_t *d,size_t n){
     return d&&n>=4&&(!memcmp(d,"VSD1",4)||!memcmp(d,"OggS",4)||!memcmp(d,"\x1a\x45\xdf\xa3",4));
 }
+static int unwrap_vsd1(const uint8_t **data,size_t *size){
+    const uint8_t *d=*data;
+    if(*size<4||memcmp(d,"VSD1",4))return 0;
+    if(*size<8)return -1;
+    size_t header=(uint32_t)d[4]|((uint32_t)d[5]<<8)|((uint32_t)d[6]<<16)|((uint32_t)d[7]<<24);
+    if(header>=*size-8)return -1;
+    *data+=8+header;
+    *size-=8+header;
+    return 0;
+}
 KVideo *kvideo_open(const uint8_t *d,size_t n){return kvideo_open_mode(d,n,default_mode);}
 static int complete_matroska_video(const KVideo *v){
     if(v->size<4||memcmp(v->data,"\x1a\x45\xdf\xa3",4)||v->format->nb_streams!=1||v->format->duration<=0)
@@ -158,14 +168,9 @@ static int complete_matroska_video(const KVideo *v){
 }
 static KVideo *open_video(const uint8_t *d,size_t n,KVideoMode mode,int max_height,int use_header){
     if(n<8||!kvideo_is_container(d,n))return NULL;
-    size_t skip=0;
-    if(!memcmp(d,"VSD1",4)){
-        uint64_t header=(uint32_t)d[4]|((uint32_t)d[5]<<8)|((uint32_t)d[6]<<16)|((uint32_t)d[7]<<24);
-        if(header>n-8)return NULL;
-        skip=8+(size_t)header;if(skip>=n)return NULL;
-    }
+    if(unwrap_vsd1(&d,&n)<0)return NULL;
     KVideo *v=calloc(1,sizeof(*v));if(!v)return NULL;
-    v->data=d+skip;v->size=n-skip;v->vi=v->ai=-1;v->origin=AV_NOPTS_VALUE;v->hw_format=AV_PIX_FMT_NONE;
+    v->data=d;v->size=n;v->vi=v->ai=-1;v->origin=AV_NOPTS_VALUE;v->hw_format=AV_PIX_FMT_NONE;
     uint8_t *buffer=av_malloc(32768);if(!buffer)goto bad;
     v->io=avio_alloc_context(buffer,32768,0,v,read_data,NULL,seek_data);if(!v->io){av_free(buffer);goto bad;}
     v->format=avformat_alloc_context();if(!v->format)goto bad;v->format->pb=v->io;v->format->flags|=AVFMT_FLAG_CUSTOM_IO;
@@ -298,6 +303,7 @@ static int audio_tail(KVideo *v,uint8_t **pcm,size_t *bytes,size_t *capacity){
 int kaudio_decode(const uint8_t *data,size_t size,uint8_t **pcm,size_t *bytes){
     if(!pcm||!bytes)return -1;
     *pcm=NULL;*bytes=0;if(!data||!size||size>256*1024*1024)return -1;
+    if(unwrap_vsd1(&data,&size)<0)return -1;
     KVideo *v=calloc(1,sizeof(*v));if(!v)return -1;
     size_t capacity=0;int result=-1;v->data=data;v->size=size;v->ai=v->vi=-1;
     v->pcm_limit=PCM_CLIP_LIMIT;

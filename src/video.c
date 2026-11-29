@@ -208,17 +208,26 @@ static int seek_video(KVideo *v,int64_t target){
     if(v->surface)av_frame_unref(v->surface);
     v->eof=v->pending=v->finished=0;return 0;
 }
+static int seek_tick(KVideo *v,uint64_t tick,int64_t origin){
+    if(tick>=INT64_MAX||origin==AV_NOPTS_VALUE)return -1;
+    int64_t elapsed=av_rescale_q((int64_t)tick,(AVRational){1,60},AV_TIME_BASE_Q);
+    if(elapsed<0||origin>INT64_MAX-elapsed)return -1;
+    AVRational base=v->format->streams[v->vi]->time_base;
+    return seek_video(v,av_rescale_q_rnd(origin+elapsed,AV_TIME_BASE_Q,base,AV_ROUND_DOWN));
+}
+static int reset_seek_audio(KVideo *v){
+    if(!v->audio)return 0;
+    avcodec_flush_buffers(v->audio);
+    av_frame_unref(v->sound);
+    swr_close(v->resample);
+    return swr_init(v->resample)<0?fail(v,"video audio rewind failed"):0;
+}
 KVideo *kvideo_reopen_software(const KVideo *v,uint64_t tick){
     if(!v||v->range_end||tick>=INT64_MAX)return NULL;
     if(v->origin==AV_NOPTS_VALUE&&tick>=60)return NULL;
     KVideo *retry=kvideo_open_mode(v->data,v->size,KVIDEO_SOFTWARE);
     if(!retry||!tick||v->origin==AV_NOPTS_VALUE)return retry;
-    int64_t elapsed=av_rescale_q((int64_t)tick,(AVRational){1,60},AV_TIME_BASE_Q);
-    if(elapsed>=0&&v->origin<=INT64_MAX-elapsed){
-        AVRational base=retry->format->streams[retry->vi]->time_base;
-        int64_t target=av_rescale_q_rnd(v->origin+elapsed,AV_TIME_BASE_Q,base,AV_ROUND_DOWN);
-        if(seek_video(retry,target)==0){retry->origin=v->origin;return retry;}
-    }
+    if(seek_tick(retry,tick,v->origin)==0){retry->origin=v->origin;return retry;}
     kvideo_close(retry);
     return NULL;
 }
@@ -226,12 +235,7 @@ int kvideo_rewind(KVideo *v){
     if(!v||v->range_end||v->error[0])return -1;
     const int64_t start=v->format->streams[v->vi]->start_time;
     if(seek_video(v,start==AV_NOPTS_VALUE?0:start)<0)return -1;
-    if(v->audio){
-        avcodec_flush_buffers(v->audio);
-        av_frame_unref(v->sound);
-        swr_close(v->resample);
-        if(swr_init(v->resample)<0)return fail(v,"video audio rewind failed");
-    }
+    if(reset_seek_audio(v)<0)return -1;
     v->ticks=v->decoded=0;
     v->pts=v->repeat_until=0;
     v->origin=AV_NOPTS_VALUE;
@@ -585,6 +589,23 @@ int kvideo_advance(KVideo *v,uint64_t tick,KImage *screen,uint8_t **pcm,size_t *
     const int result=step_video(v,screen,pcm,bytes,clock,v->latest);
     av_frame_unref(v->latest);
     return result;
+}
+
+int kvideo_seek(KVideo *v,uint64_t tick){
+    // Seek the H.264 assets with presentation timestamps. Other clips can
+    // still be decoded to the target in one background request.
+    if(!v||v->range_end||v->error[0]||v->video->codec_id!=AV_CODEC_ID_H264)return 1;
+    if(v->origin==AV_NOPTS_VALUE&&!v->pending&&!v->finished){
+        uint8_t *pcm=NULL;size_t bytes=0;
+        int rc=next(v,&pcm,&bytes);
+        free(pcm);
+        if(rc<0)return -1;
+    }
+    if(v->origin==AV_NOPTS_VALUE)return 1;
+    if(seek_tick(v,tick,v->origin)<0||reset_seek_audio(v)<0)return -1;
+    v->ticks=tick;
+    v->repeat_until=0;
+    return 0;
 }
 
 int kvideo_read_software_picture(const uint8_t *data,size_t size,uint64_t tick,KImage *target){

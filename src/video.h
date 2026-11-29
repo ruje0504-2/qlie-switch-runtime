@@ -52,6 +52,9 @@ void kvideo_close(KVideo *v);
 int kvideo_step(KVideo *v,KImage *screen,uint8_t **pcm,size_t *pcm_size);
 /* Advance an unrestricted clip to an absolute 60 Hz tick, converting only its latest due picture. */
 int kvideo_advance(KVideo *v,uint64_t tick,KImage *screen,uint8_t **pcm,size_t *pcm_size);
+/* Reposition before a tick, preserving the decoder and timestamp origin.
+   0 positioned, 1 unsupported, -1 failure (reopen before advancing). */
+int kvideo_seek(KVideo *v,uint64_t tick);
 uint64_t kvideo_decoded_frames(KVideo *v);
 uint64_t kvideo_written_frames(const KVideo *v);
 int kvideo_has_audio(const KVideo *v);

@@ -283,7 +283,7 @@ struct EmbeddedDecoder {
  std::shared_ptr<const Image> heldFrame;
  uint64_t heldTick=0;
  uint64_t ticks=0;
- bool ended=false,audible=false,softwareOnly=false,settled=false,frameReady=false;
+ bool ended=false,audible=false,softwareOnly=false,frameReady=false;
  explicit EmbeddedDecoder(std::shared_ptr<const qlie::Bytes> b,std::string name={})
   :bytes(std::move(b)),source(std::move(name)){}
  ~EmbeddedDecoder(){if(video)kvideo_close(video);}
@@ -300,7 +300,7 @@ struct EmbeddedDecoder {
   spare.reset();
   ticks=0;ended=false;audible=false;frameReady=false;
  }
- std::shared_ptr<const Image> at(double ms,bool live,bool nativeVideo,bool loop){
+ std::shared_ptr<const Image> at(double ms,bool nativeVideo,bool loop,bool seekOnJump=true){
   if(!video)reset();
   const double duration=loop?kvideo_duration_ms(video):0;
   const double time=std::max(0.,ms);
@@ -311,12 +311,12 @@ struct EmbeddedDecoder {
    if(kvideo_rewind(video)<0)reset();
    else{ticks=0;ended=false;audible=false;rewound=true;}
   }
-  settled=ended||ticks>target;
-  if(settled)return heldFrame?heldFrame:frameReady?frame:nullptr;
+  if(ended||ticks>target)return heldFrame?heldFrame:frameReady?frame:nullptr;
   if(nativeVideo&&!softwareOnly)kvideo_enable_surface(video);
-  // A long stall can move the script clock ahead by seconds. Work through
-  // that backlog in small batches on the interactive presentation path.
-  const uint64_t due=live?std::min(target,ticks+5):target;
+  // Keep the previous frame visible while the worker catches up to the
+  // requested clock. Publishing intermediate frames speeds up playback.
+  const int seek=seekOnJump&&target-ticks>=60?kvideo_seek(video,target):1;
+  if(seek<0){reset();return at(ms,nativeVideo,loop,false);}
   const bool borrowed=frame.use_count()>1;
   auto output=frame;
   if(borrowed){
@@ -327,10 +327,10 @@ struct EmbeddedDecoder {
   uint8_t*pcm=nullptr;size_t count=0;
   auto before=kvideo_written_frames(video);
 #if defined(__SWITCH__) && defined(QLIE_PROFILE_WHJ6) && QLIE_DIAGNOSTICS
-  const bool sample=due<=540&&(!before||due/12!=ticks/12)&&source.rfind("script/title/back01.b#",0)==0;
+  const bool sample=target<=540&&(!before||target/12!=ticks/12)&&source.rfind("script/title/back01.b#",0)==0;
   const auto started=sample?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
 #endif
-  int code=kvideo_advance(video,due,&dst,&pcm,&count);
+  int code=kvideo_advance(video,target,&dst,&pcm,&count);
 #if defined(__SWITCH__) && defined(QLIE_PROFILE_WHJ6) && QLIE_DIAGNOSTICS
   if(sample){
    using std::chrono::duration;
@@ -338,12 +338,16 @@ struct EmbeddedDecoder {
    KVideoStats stats{};
    kvideo_stats(video,&stats);
    QLIE_LOGF("WHJ6 SNOW decode tick=%llu requested=%llu decode_ms=%.3f hardware_frames=%llu software_frames=%llu output=%d\n",
-             (unsigned long long)due,(unsigned long long)target,ms,(unsigned long long)stats.hardware_frames,
+             (unsigned long long)target,(unsigned long long)target,ms,(unsigned long long)stats.hardware_frames,
              (unsigned long long)stats.software_frames,int(kvideo_written_frames(video)!=before));
   }
 #endif
   if(pcm&&count&&std::any_of(pcm,pcm+count,[](uint8_t sample){return sample!=0;}))audible=true;
   free(pcm);
+  if(seek==0&&(code<0||kvideo_written_frames(video)==before)){
+   reset();
+   return at(ms,nativeVideo,loop,false);
+  }
   if(code<0){
    KVideoStats stats{};
    kvideo_stats(video,&stats);
@@ -353,9 +357,9 @@ struct EmbeddedDecoder {
     if(before&&ticks){heldFrame=frame;heldTick=ticks-1;}
     softwareOnly=true;
     reset();
-    return at(ms,live,nativeVideo,loop);
+    return at(ms,nativeVideo,loop);
    }
-   if(rewound){reset();return at(ms,live,nativeVideo,loop);}
+   if(rewound){reset();return at(ms,nativeVideo,loop);}
    throw std::runtime_error("Embedded video "+source+": "+kvideo_error(video));
   }
   if(kvideo_written_frames(video)!=before){
@@ -372,7 +376,7 @@ struct EmbeddedDecoder {
     retained->source=source;
     retained->readFrame=kvideo_read_frame;
     retained->encoded=bytes;
-    retained->tick=due;
+    retained->tick=target;
     output->videoSurface=std::move(retained);
    }else output->videoSurface.reset();
    if(borrowed)spare=std::move(frame);
@@ -380,8 +384,8 @@ struct EmbeddedDecoder {
   }else if(borrowed)spare=std::move(output);
   // A reusable CPU buffer must not keep an extra NVDEC surface pinned.
   if(spare&&spare.use_count()==1)spare->videoSurface.reset();
-  ticks=due+1;ended=code==1;settled=ended||due==target;
-  if(heldFrame&&frameReady&&(due>=heldTick||ended))heldFrame.reset();
+  ticks=target+1;ended=code==1;
+  if(heldFrame&&frameReady&&(target>=heldTick||ended))heldFrame.reset();
   if(ended&&!heldFrame&&!frameReady)throw std::runtime_error("Embedded video has no picture: "+source);
   return heldFrame?heldFrame:frameReady?frame:nullptr;
  }
@@ -392,12 +396,12 @@ struct EmbeddedVideo {
  std::optional<uint64_t> shownTick;
  std::optional<uint64_t> pendingTick;
  std::string key;
- bool audible=false,settled=false;
+ bool audible=false;
  explicit EmbeddedVideo(std::shared_ptr<const qlie::Bytes> bytes,std::string source)
   :decoder(std::make_shared<EmbeddedDecoder>(std::move(bytes),std::move(source))){}
  void install(std::shared_ptr<const Image> frame,uint64_t tick){
   if(frame)shown=std::move(frame);
-  shownTick=tick;audible=decoder->audible;settled=decoder->settled;
+  shownTick=tick;audible=decoder->audible;
  }
  void cancel(AssetReadAhead*worker){
   if(pendingTick&&worker)worker->discard(key);
@@ -411,15 +415,15 @@ struct EmbeddedVideo {
    install(std::move(ready->bitmap),*pendingTick);
    pendingTick.reset();
   }
-  if(settled&&shownTick==tick)return shown;
+  if(shownTick==tick)return shown;
   if(!live||!worker||!async){
-   install(decoder->at(ms,live,nativeVideo,loop),tick);
+   install(decoder->at(ms,nativeVideo,loop),tick);
    return shown;
   }
   if(key.empty())key="@embedded-frame/"+std::to_string(reinterpret_cast<uintptr_t>(this));
   worker->request(key,[decoder=decoder,ms,nativeVideo,loop]{
    WarmAsset ready;
-   ready.bitmap=decoder->at(ms,true,nativeVideo,loop);
+   ready.bitmap=decoder->at(ms,nativeVideo,loop);
    return ready;
   },true);
   pendingTick=tick;

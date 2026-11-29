@@ -2309,7 +2309,14 @@ void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool
  float layerZ=get(l,"z",0),scaleX=get(l,"scalex",100),scaleY=get(l,"scaley",100),scaleZ=get(l,"scalez",100);
  if(panned!=layers.end()&&l==&panned->second){
   layerX=centerX;
-  layerY=centerY-panExtentY*panY;
+  layerY=centerY;
+  if(panExtentY>0){
+   // Start at the artwork's top edge and limit travel to the scaled image.
+   const float height=float(h)*std::abs(scaleY)/100;
+   const float travel=std::min(2*panExtentY,std::max(0.f,height-float(canvas[1])));
+   const float top=-travel*(panY+1)*.5f;
+   layerY=top+height*(scaleY<0?1-ay:ay);
+  }
  }
  const auto wave=sampleWave(*l);
  if(l->params.count("wave_target")&&l->params.at("wave_target")=="zoom"){

@@ -22,6 +22,7 @@ JoyConInput JoyCon::poll(uint64_t ms){
  out.upperMenu=down&HidNpadButton_Y;
  out.fps=down&HidNpadButton_Minus;
  out.menu=down&HidNpadButton_X;
+ out.resetView=down&HidNpadButton_StickL;
  int direction=(held&HidNpadButton_Up)?-1:(held&HidNpadButton_Down)?1:0;
  if(direction&&(direction!=heldDirection||ms>=repeatAt)){out.direction=direction;
  repeatAt=ms+(direction!=heldDirection?350:90);

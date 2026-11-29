@@ -55,7 +55,7 @@ class SceneImages {
  AssetReadAhead*videoReadAhead=nullptr;
  bool prefetchNativeVideo=false;
  std::string panLayer;
- float panExtentX=0,panExtentY=0,panX=0,panY=0;
+ float panExtentY=0,panY=-1;
  struct RestoreTarget {};
  struct PresentationTarget {};
  SceneImages(const SceneImages&,RestoreTarget);
@@ -154,10 +154,10 @@ public:
  void clear(bool keepBitmaps=false);void beginPage();
  std::optional<std::string> selectFace(const std::string&speaker,const std::string&voice,bool deferCold=false);
  bool draw(qlie::Bytes&,bool liveVideo=false,const Affine2D* view=nullptr)const;void drawThumbnail(qlie::Bytes&,float maxPriority)const;bool drawScene(qlie::Bytes&,bool liveVideo=false)const;void drawFaces(qlie::Bytes&)const;void drawMessages(qlie::Bytes&)const;
- void setViewPan(std::string layer,float horizontal,float vertical);
- void moveViewPan(float dx,float dy);
- void pointViewPan(float x,float y);
- bool hasViewPan()const{return !panLayer.empty();}
+ void setViewPan(std::string layer,float vertical);
+ void moveViewPan(float dy);
+ void resetViewPan(){panY=-1;}
+ bool hasViewPan()const{return !panLayer.empty()&&panExtentY>0;}
  void setAlternateMessageWindow(bool alternate){alternateMessageWindow=alternate;}
  void setWindowAlpha(unsigned alpha){windowAlpha=alpha>255?255:alpha;}
  bool messageVisible()const;MessageStyle messageStyle()const;void setMessageImage(Image,bool show=false);

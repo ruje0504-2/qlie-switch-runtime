@@ -166,6 +166,23 @@ void TitleScreen::draw(qlie::Bytes&pixels,bool live)const{
 }
 void TitleScreen::skipIntro(){if(!ready())update(layout.introMs+layout.buttonEntranceMs-elapsed);}
 int TitleScreen::move(int direction){if(!ready())return selected;int next=selected;do{next=(next+(direction<0?-1:1)+(extraPage?4:5))%(extraPage?4:5);}while(!extraPage&&next==2&&!extras);select(next);return selected;}
+#ifdef QLIE_PROFILE_WHJ5
+int TitleScreen::moveGrid(int horizontal,int vertical){
+ if(extraPage)return move(horizontal?horizontal:vertical);
+ // Left, right, up, down in the WHJ5 main menu. Start is above Load.
+ constexpr std::array<std::array<int,4>,5> neighbors{{
+  {{-1,-1,-1,1}}, // Start
+  {{2,3,0,-1}},   // Load
+  {{-1,1,0,-1}},  // Album
+  {{1,4,0,-1}},   // Settings
+  {{3,-1,0,-1}}   // Quit
+ }};
+ const auto& next=neighbors[selected];
+ if(horizontal)select(next[horizontal<0?0:1]);
+ else if(vertical)select(next[vertical<0?2:3]);
+ return selected;
+}
+#endif
 bool TitleScreen::select(int index){if(!ready()||index<0||index>=(extraPage?4:5)||(!extraPage&&index==2&&!extras))return false;if(selected!=index){selected=index;highlight();}return true;}
 int TitleScreen::hit(float x,float y)const{if(!ready())return -1;for(int i=0;i<(extraPage?4:5);i++)if(scene.uiHit("ui_button"+std::to_string(i),x,y))return i;return -1;}
 TitleScreen::Action TitleScreen::confirm(){if(!ready()){if(elapsed<layout.introMs)update(layout.introMs-elapsed);return None;}if(!extraPage&&selected==2&&!extras)return None;return Action(extraPage?int(CG)+selected:selected+1);}

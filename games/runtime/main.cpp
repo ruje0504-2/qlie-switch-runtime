@@ -280,6 +280,7 @@ struct Frontend {
  bool startTransitionTest=false,skipTitleExitForTest=false,titleStarting=false,startMidCaptured=false,startEndCaptured=false;double titleStartElapsed=0,titleAudioElapsed=0;
  bool movieOnly=false,movieCaptured=false,touchOnlyTest=false,settingsTest=false,autoTest=false,fpsTest=false,titleTest=false,extraTest=false,musicTest=false,openingTest=false,viewTest=false,replayTest=false,cgTest=false,cgLoopTest=false,replayReturnTest=false,readSkipTest=false;
  unsigned opening=0;double openingElapsed=0;bool cautionLeaving=false,openingLogoCaptured=false;uint64_t openingTitleStarted=0;unsigned openingTitleCaptures=0;float titleAxis=0,titleAxisY=0,titlePointer=640;
+ bool viewPanWaitForNeutral=false;
  uint64_t mutedNonzero=0;
  qlie::Bytes touchSavedStory;std::string touchSavedText;
  std::map<std::string,std::map<std::string,std::string>>audioTemplates;
@@ -1168,10 +1169,10 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  }
  void syncScenePan(){
   const auto pan=story.state.vars.find("__view_pan");
-  if(pan==story.state.vars.end()){images->setViewPan("",0,0);return;}
+  if(pan==story.state.vars.end()){images->setViewPan("",0);return;}
   const auto value=whj2::split(pan->second,',');
   if(value.size()!=3)throw std::runtime_error("Malformed view pan state");
-  images->setViewPan(value[0],std::stof(value[1]),std::stof(value[2]));
+  images->setViewPan(value[0],std::stof(value[2]));
  }
  bool sceneSkipActive()const{
   return game_profile::story.sceneSkip&&story.state.vars.count("__scene_skip_active")!=0;
@@ -2606,6 +2607,11 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  QLIE_LOG_LINE(<<"SCREENSHOT "<<saveDir<<"/"<<name<<"\n");
  }
  bool titleViewActive()const{return menu&&!titleStarting&&!opening&&!gameMenu.visible()&&!musicScreen->visible()&&!replayScreen->visible()&&!cgScreen->visible();}
+ bool storyViewPanActive()const{
+  return !menu&&!opening&&!movie->playing()&&!pendingScene&&!outgoingStoryFrame&&
+         !gameMenu.visible()&&!upperMenu->visible()&&!menuFadeLocksInput()&&
+         !sceneSkipRunning()&&images->hasViewPan();
+ }
  void windowSize(int*w,int*h){if(window)SDL_GetWindowSize(window,w,h);else{*w=1280;*h=720;}}
 #ifdef __SWITCH__
  bool nativeTouchDown=false;float nativeTouchX=0,nativeTouchY=0;Sint64 nativeTouchId=0;
@@ -2618,12 +2624,9 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #endif
  void windowToLogical(int px,int py,float*x,float*y){if(renderer){SDL_RenderWindowToLogical(renderer,px,py,x,y);return;}int width,height;windowSize(&width,&height);float scale=std::min(width/1280.f,height/720.f);*x=(px-(width-1280*scale)*.5f)/scale;*y=(py-(height-720*scale)*.5f)/scale;}
  void touchTitleView(float x,float y){
-  const bool titleView=titleViewActive();
-  const bool storyView=!menu&&!gameMenu.visible()&&images->hasViewPan();
-  if(!titleView&&!storyView)return;
+  if(!titleViewActive())return;
   int w,h;windowSize(&w,&h);float lx,ly;
   windowToLogical(int(x*w),int(y*h),&lx,&ly);
-  if(storyView){images->pointViewPan(lx,ly);return;}
   titlePointer=std::clamp(lx,0.f,1280.f);title->view(titlePointer);
  }
  void pressTitleTouch(float x,float y){
@@ -2656,6 +2659,16 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  if(controllers.count(id))SDL_GameControllerClose(c);
  else controllers[id]=c;
  QLIE_LOG_LINE(<<"INPUT controller connected id="<<id<<"\n");
+ }
+ void moveTitleSelection(int horizontal,int vertical){
+#ifdef QLIE_PROFILE_WHJ5
+  const int previous=title->selection();
+  focus=title->moveGrid(horizontal,vertical);
+  if(focus!=previous||title->isExtraPage())uiSound("Sys_OnMouse");
+#else
+  focus=title->move(horizontal?horizontal:vertical);
+  uiSound("Sys_OnMouse");
+#endif
  }
  void controllerKey(Uint8 button){using UI=whj2::GameMenu;
  if(cgOpening){if(button==SDL_CONTROLLER_BUTTON_B)back();return;}
@@ -2693,9 +2706,28 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  }
  if(button==SDL_CONTROLLER_BUTTON_Y&&!menu){upperMenu->offerSectionSkip(sceneSkipAvailable());upperMenu->toggle();return;}
  if(upperMenu->visible()){if(button==SDL_CONTROLLER_BUTTON_A)upperAction(upperMenu->confirm());else if(button==SDL_CONTROLLER_BUTTON_B)back();else if(button==SDL_CONTROLLER_BUTTON_DPAD_UP||button==SDL_CONTROLLER_BUTTON_DPAD_LEFT)upperMenu->move(-1);else if(button==SDL_CONTROLLER_BUTTON_DPAD_DOWN||button==SDL_CONTROLLER_BUTTON_DPAD_RIGHT)upperMenu->move(1);return;}
- if(menu){switch(button){case SDL_CONTROLLER_BUTTON_B:if(title->isExtraPage()){title->setExtraPage(false);uiSound("Sys_Cancel");}break;case SDL_CONTROLLER_BUTTON_A:activate();break;case SDL_CONTROLLER_BUTTON_DPAD_UP:case SDL_CONTROLLER_BUTTON_DPAD_LEFT:focus=title->move(-1);uiSound("Sys_OnMouse");break;case SDL_CONTROLLER_BUTTON_DPAD_DOWN:case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:focus=title->move(1);uiSound("Sys_OnMouse");break;case SDL_CONTROLLER_BUTTON_X:openPanel(UI::Settings);break;case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:openPanel(UI::Load);break;default:break;}return;}
+ if(menu){
+  switch(button){
+   case SDL_CONTROLLER_BUTTON_B:if(title->isExtraPage()){title->setExtraPage(false);uiSound("Sys_Cancel");}break;
+   case SDL_CONTROLLER_BUTTON_A:activate();break;
+   case SDL_CONTROLLER_BUTTON_DPAD_UP:moveTitleSelection(0,-1);break;
+   case SDL_CONTROLLER_BUTTON_DPAD_DOWN:moveTitleSelection(0,1);break;
+   case SDL_CONTROLLER_BUTTON_DPAD_LEFT:moveTitleSelection(-1,0);break;
+   case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:moveTitleSelection(1,0);break;
+   case SDL_CONTROLLER_BUTTON_X:openPanel(UI::Settings);break;
+   case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:openPanel(UI::Load);break;
+   default:break;
+  }
+  return;
+ }
  switch(button){case SDL_CONTROLLER_BUTTON_A:activate();break;
  case SDL_CONTROLLER_BUTTON_B:back();break;
+ case SDL_CONTROLLER_BUTTON_LEFTSTICK:
+  if(storyViewPanActive()){
+   images->resetViewPan();
+   viewPanWaitForNeutral=titleAxisY!=0;
+  }
+  break;
  case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:openPanel(UI::Save);break;
  case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:openPanel(UI::Load);break;
  case SDL_CONTROLLER_BUTTON_X:openPanel(UI::Settings);break;
@@ -2758,10 +2790,9 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   else transition->update(elapsed);
   if(titleStartElapsed>=game_profile::titleStartWait)finishTitleStart();
  }
- if(!menu&&!fingerActive&&!gameMenu.visible()&&images->hasViewPan()){
-  const float elapsed=float(now-lastUpdate)*.001f;
-  images->moveViewPan(float(titleAxis)*elapsed,float(titleAxisY)*elapsed);
- }
+ if(titleAxisY==0) viewPanWaitForNeutral=false;
+ if(!viewPanWaitForNeutral&&titleAxisY!=0&&storyViewPanActive())
+  images->moveViewPan(titleAxisY*float(now-lastUpdate)*.0017f);
  if(titleViewActive()&&!fingerActive){titlePointer=std::clamp(titlePointer+titleAxis*double(now-lastUpdate)*.6,0.,1280.);title->view(titlePointer);}
  if(extrasVisible())updateExtras(double(now-lastUpdate));
  else if(!opening&&menu&&!titleStarting&&!gameMenu.visible()){
@@ -2799,6 +2830,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  if(pad.confirm)controllerKey(SDL_CONTROLLER_BUTTON_A);
  if(pad.back)controllerKey(SDL_CONTROLLER_BUTTON_B);
  if(pad.menu)controllerKey(SDL_CONTROLLER_BUTTON_X);
+ if(pad.resetView)controllerKey(SDL_CONTROLLER_BUTTON_LEFTSTICK);
  if(pad.save)controllerKey(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
  if(pad.load)controllerKey(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
  if(pad.horizontal)controllerKey(pad.horizontal<0?SDL_CONTROLLER_BUTTON_DPAD_LEFT:SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
@@ -2827,7 +2859,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  while(SDL_PollEvent(&e)){if(e.type==SDL_QUIT)done=true;
 else if(e.type==SDL_FINGERDOWN){if(!fingerActive){fingerActive=true;fingerId=e.tfinger.fingerId;fingerX=e.tfinger.x;fingerY=e.tfinger.y;touchTitleView(fingerX,fingerY);pressTitleTouch(fingerX,fingerY);touchDrag(fingerX,fingerY,true);}}
  else if(e.type==SDL_FINGERMOTION&&fingerActive&&e.tfinger.fingerId==fingerId&&cgScreen->visible()&&cgScreen->inView()){touchDrag(e.tfinger.x,e.tfinger.y,false);}
- else if(e.type==SDL_FINGERMOTION&&fingerActive&&e.tfinger.fingerId==fingerId&&(titleViewActive()||images->hasViewPan())&&!fingerUiDrag){touchTitleView(e.tfinger.x,e.tfinger.y);}
+ else if(e.type==SDL_FINGERMOTION&&fingerActive&&e.tfinger.fingerId==fingerId&&titleViewActive()&&!fingerUiDrag){touchTitleView(e.tfinger.x,e.tfinger.y);}
  else if(e.type==SDL_FINGERMOTION&&fingerActive&&e.tfinger.fingerId==fingerId&&fingerUiDrag){touchDrag(e.tfinger.x,e.tfinger.y,false);}
  else if(e.type==SDL_FINGERUP&&fingerActive&&e.tfinger.fingerId==fingerId){fingerActive=false;
  title->release();

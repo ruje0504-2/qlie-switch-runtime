@@ -2120,18 +2120,13 @@ void SceneImages::drawThumbnail(qlie::Bytes&out,float maxPriority)const{render(o
 bool SceneImages::drawScene(qlie::Bytes&out,bool liveVideo)const{return render(out,1,nullptr,999,liveVideo);}
 void SceneImages::drawFaces(qlie::Bytes&out)const{render(out,2);}
 void SceneImages::drawMessages(qlie::Bytes&out)const{render(out,3);}
-void SceneImages::setViewPan(std::string layer,float horizontal,float vertical){
+void SceneImages::setViewPan(std::string layer,float vertical){
  panLayer=std::move(layer);
- panExtentX=horizontal;panExtentY=vertical;
- panX=panY=0;
+ panExtentY=std::abs(vertical);
+ resetViewPan();
 }
-void SceneImages::moveViewPan(float dx,float dy){
- panX=std::clamp(panX+dx,-1.f,1.f);
+void SceneImages::moveViewPan(float dy){
  panY=std::clamp(panY+dy,-1.f,1.f);
-}
-void SceneImages::pointViewPan(float x,float y){
- panX=std::clamp((x-640)/640,-1.f,1.f);
- panY=std::clamp((y-360)/360,-1.f,1.f);
 }
 MessageStyle SceneImages::messageStyle()const{MessageStyle style;auto it=layers.find("message");if(it==layers.end()){
  if(const auto*legacy=game_profile::story.legacyAvg)
@@ -2313,8 +2308,8 @@ void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool
  float layerX=legacyWindow?legacyWindow->frameX:textX,layerY=legacyWindow?legacyWindow->frameY:textY;
  float layerZ=get(l,"z",0),scaleX=get(l,"scalex",100),scaleY=get(l,"scaley",100),scaleZ=get(l,"scalez",100);
  if(panned!=layers.end()&&l==&panned->second){
-  layerX=centerX-panExtentX*std::clamp(1.7f*panX,-1.f,1.f);
-  layerY=centerY-panExtentY*std::clamp(1.7f*panY,-1.f,1.f);
+  layerX=centerX;
+  layerY=centerY-panExtentY*panY;
  }
  const auto wave=sampleWave(*l);
  if(l->params.count("wave_target")&&l->params.at("wave_target")=="zoom"){
@@ -2499,7 +2494,7 @@ SceneImages::SceneImages(const SceneImages&live,PresentationTarget)
   extensionPositions(live.extensionPositions),hasCamera(live.hasCamera),
   assets(live.assets),canvas(live.canvas),eyecatchFilm(live.eyecatchFilm),layers(live.layers),
   readAhead(live.readAhead),videoReadAhead(live.videoReadAhead),prefetchNativeVideo(live.prefetchNativeVideo),
-  panLayer(live.panLayer),panExtentX(live.panExtentX),panExtentY(live.panExtentY),panX(live.panX),panY(live.panY){}
+  panLayer(live.panLayer),panExtentY(live.panExtentY),panY(live.panY){}
 std::unique_ptr<SceneImages> SceneImages::makePresentationCopy()const{
  return std::unique_ptr<SceneImages>(new SceneImages(*this,PresentationTarget{}));
 }

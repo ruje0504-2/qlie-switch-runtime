@@ -38,6 +38,9 @@ public:
  void setExtraPage(bool);bool isExtraPage()const{return extraPage;}
  void update(double);void skipIntro();bool ready()const{return elapsed>=layout.introMs+layout.buttonEntranceMs;}
  int selection()const{return selected;}int move(int);bool select(int);int hit(float,float)const;
+#ifdef QLIE_PROFILE_WHJ5
+ int moveGrid(int horizontal,int vertical);
+#endif
  void draw(RenderTarget&,bool live=false)const;
  Action confirm();void draw(qlie::Bytes&,bool live=false)const;
  void press(float,float);

@@ -1436,7 +1436,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
     checkedOutgoingScene=true;
    }
   }
-  const bool sceneCommand=images->command(e.value);
+  const bool sceneCommand=images->command(e.value,true);
   if(gradient)images->installBitmapFilter(*gradient);
   if(blur)images->installBackgroundBlur(*blur);
   for(const auto&path:resources)readAhead->release(qlie::canonical(path));
@@ -2539,7 +2539,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    videoSurfaces=gpu->supportsVideoSurfaces();
   }
 #endif
-  scene.emplace(images->captureQueue(masks,videoSurfaces));
+  scene.emplace(images->captureStoryQueue(masks,videoSurfaces));
   // A cold decoder has no image yet. Keep the display and transition target
   // intact until every visible video layer can contribute its first frame.
   if(scene->waitingForVideoFrame()){
@@ -2550,10 +2550,16 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  }
  lastFrameHadOverlay=overlay;
 #ifdef WHJ2_WITH_GPU
- if(gpu&&gpu->nativePresentation()){drawNative(scene?&*scene:nullptr);return;}
+ if(gpu&&gpu->nativePresentation()){
+  drawNative(scene?&*scene:nullptr);
+  if(scene)images->storyFramePresented(SDL_GetTicks64());
+  return;
+ }
 #endif
  composeMenuFrame(true,scene?&*scene:nullptr);
- present();movie->presented();
+ present();
+ if(scene)images->storyFramePresented(SDL_GetTicks64());
+ movie->presented();
  }
  void snapshot(const std::string&name){SDL_Surface*surface=SDL_CreateRGBSurfaceFrom(pixels.data(),1280,720,32,1280*4,0x00ff0000,0x0000ff00,0x000000ff,0xff000000);
  if(!surface||SDL_SaveBMP(surface,(saveDir+"/"+name).c_str()))throw std::runtime_error("Cannot save screenshot");
@@ -2725,7 +2731,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  }
  if(cgOpening)openCg();
  if(!menu&&!pendingScene&&!movie->playing()&&!gameMenu.visible()&&!upperMenu->visible()&&!menuFadeLocksInput()&&!sceneSkipRunning()){
- images->update(double(now-lastUpdate));
+ images->update(double(now-lastUpdate),now);
  sentenceWait.elapseSkip(double(now-lastUpdate));
  if(story.state.awaiting){choiceScreen->update(double(now-lastUpdate));int chosen=choiceScreen->takeConfirmed();if(chosen>=0){story.choose(unsigned(chosen));if(!sceneSkipActive())next();}}
  messageText->update(double(now-lastUpdate));if(messageText->visible()!=lastMessageVisible)refreshMessage();

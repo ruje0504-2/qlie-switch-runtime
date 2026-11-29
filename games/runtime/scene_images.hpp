@@ -20,7 +20,23 @@ struct SpeakerStyle {int x=200,y=570;unsigned size=26,color=0xffffff;};
 class SceneImages {
  struct Tween {float from=0,to=0,power=100;double elapsed=0,duration=0;unsigned mode=1;bool loop=false;};
  struct FilteredSlot {std::shared_ptr<const Image> source,result;std::string name;};
- struct Layer {mutable std::array<FilteredSlot,4> filtered;std::map<unsigned,std::shared_ptr<const Image>> uiSlots;std::map<std::string,Tween> tweens;std::map<std::string,std::string> params;std::string prefix,path;std::shared_ptr<const Image> pixels,scriptReplacement;std::shared_ptr<Composite> composite,extension,replacementVideo;std::array<float,16> external{};uint16_t externalMask=0;double milliseconds=0,audioMilliseconds=-1,waveMilliseconds=-1,extensionMilliseconds=0;bool audioStopPending=false;};
+ enum class VideoStart { None, AwaitingSample, AwaitingPresentation };
+ struct Layer {
+  mutable std::array<FilteredSlot,4> filtered;
+  std::map<unsigned,std::shared_ptr<const Image>> uiSlots;
+  std::map<std::string,Tween> tweens;
+  std::map<std::string,std::string> params;
+  std::string prefix,path;
+  std::shared_ptr<const Image> pixels,scriptReplacement;
+  std::shared_ptr<Composite> composite,extension,replacementVideo;
+  std::array<float,16> external{};
+  uint16_t externalMask=0;
+  double milliseconds=0,audioMilliseconds=-1,waveMilliseconds=-1,extensionMilliseconds=0;
+  bool audioStopPending=false;
+  mutable VideoStart videoStart=VideoStart::None;
+  mutable bool videoSampledForPresentation=false;
+  std::optional<uint64_t> videoFirstPresentedAt;
+ };
  unsigned windowAlpha=255;
  uint32_t particleState=particleIdentityInitialState();
  mutable uint32_t waveformCursor=0;
@@ -56,7 +72,7 @@ class SceneImages {
  bool cameraCommand(const std::string&);
  bool render(qlie::Bytes&,unsigned pass,RenderTarget*target=nullptr,float maxPriority=999,bool liveVideo=false,const Affine2D* view=nullptr)const;
  RenderQueue makeQueue(bool shaderMasks,bool nativeVideo,const Affine2D* view=nullptr)const;
- void enqueue(RenderQueue&,unsigned pass,float maxPriority,bool liveVideo)const;
+ void enqueue(RenderQueue&,unsigned pass,float maxPriority,bool liveVideo,bool trackVideoStarts=false)const;
  std::string mappedFace(std::string)const;
  std::string faceResource(const std::string&,bool packedOnly)const;
  std::string legacyFaceResource(const std::string& body,bool packedOnly)const;
@@ -101,6 +117,8 @@ public:
  void draw(RenderTarget&,bool liveVideo=false,const Affine2D* view=nullptr)const;
  void drawScene(RenderTarget&,bool liveVideo=false)const;void drawFaces(RenderTarget&)const;void drawMessages(RenderTarget&)const;
  RenderQueue captureQueue(bool shaderMasks,bool nativeVideo=false,bool liveVideo=true)const;
+ RenderQueue captureStoryQueue(bool shaderMasks,bool nativeVideo);
+ void storyFramePresented(uint64_t now);
  std::set<std::string> takeShownFiles(){std::set<std::string> out;out.swap(shownFiles);return out;}
  // UI slots are transient presentation state owned by title/choice screens.
  void uiSlot(const std::string&layer,unsigned slot,const std::string&asset);
@@ -124,7 +142,9 @@ public:
  qlie::Bytes save()const;void restore(const qlie::Bytes&);
  std::unique_ptr<SceneImages> makeRestoreTarget()const;
  std::vector<SceneSoundEvent> takeSoundEvents();
- void update(double milliseconds);bool command(const std::string&);void clear(bool keepBitmaps=false);void beginPage();
+ void update(double milliseconds,uint64_t now=0);
+ bool command(const std::string&,bool startVideoOnPresentation=false);
+ void clear(bool keepBitmaps=false);void beginPage();
  std::optional<std::string> selectFace(const std::string&speaker,const std::string&voice,bool deferCold=false);
  bool draw(qlie::Bytes&,bool liveVideo=false,const Affine2D* view=nullptr)const;void drawThumbnail(qlie::Bytes&,float maxPriority)const;bool drawScene(qlie::Bytes&,bool liveVideo=false)const;void drawFaces(qlie::Bytes&)const;void drawMessages(qlie::Bytes&)const;
  void setViewPan(std::string layer,float horizontal,float vertical);

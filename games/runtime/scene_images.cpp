@@ -407,11 +407,11 @@ struct EmbeddedVideo {
   if(pendingTick&&worker)worker->discard(key);
   pendingTick.reset();
  }
- std::shared_ptr<const Image> at(double ms,bool live,bool nativeVideo,bool loop,AssetReadAhead*worker=nullptr,bool async=true){
+ std::shared_ptr<const Image> at(double ms,bool live,bool nativeVideo,bool loop,AssetReadAhead*worker=nullptr,bool async=true,bool exact=false){
   const auto tick=uint64_t(std::max(0.,ms)*60/1000);
   if(pendingTick){
    auto ready=live&&async?worker->takeReady(key):worker->take(key);
-   if(!ready)return shown;
+   if(!ready)return exact&&shownTick!=tick?nullptr:shown;
    install(std::move(ready->bitmap),*pendingTick);
    pendingTick.reset();
   }
@@ -427,7 +427,7 @@ struct EmbeddedVideo {
    return ready;
   },true);
   pendingTick=tick;
-  return shown;
+  return exact?nullptr:shown;
  }
 };
 struct PreparedEmbeddedOpening {
@@ -656,9 +656,9 @@ struct Composite {
   if(!clip)clip=std::make_unique<EmbeddedVideo>(element.video,standaloneVideo?path:path+"#"+element.name);
   return *clip;
  }
- std::shared_ptr<const Image> standaloneFrame(double ms,bool live,bool nativeVideo,AssetReadAhead*worker,bool async)const{
+ std::shared_ptr<const Image> standaloneFrame(double ms,bool live,bool nativeVideo,AssetReadAhead*worker,bool async,bool exact=false)const{
   auto&clip=videoClip(0,members.front(),worker);
-  auto frame=clip.at(ms,live,nativeVideo,true,worker,async);
+  auto frame=clip.at(ms,live,nativeVideo,true,worker,async,exact);
   if(frame&&clip.audible)warn("video nonzero audio requires mixer binding");
   return frame;
  }
@@ -673,11 +673,12 @@ struct Composite {
   }
   return {unsigned(definition.bounds[0]),unsigned(definition.bounds[1])};
  }
- void enqueue(RenderQueue&queue,double ms,const std::string&motionName,const Affine2D&parent,float depth,float opacity,uint32_t parentAdd,uint32_t parentMul,unsigned parentBlend=0,const Image*replacement=nullptr,std::optional<const Image*>messageSurface=std::nullopt,unsigned windowAlpha=255,const std::map<unsigned,const Image*>*uiSlots=nullptr,const AnimationContext*external=nullptr,const Matrix3D*parent3D=nullptr,unsigned filterOverride=0,bool liveVideo=false,AssetReadAhead*worker=nullptr,bool asyncVideo=true,const Composite*replacementMedia=nullptr)const{
+ void enqueue(RenderQueue&queue,double ms,const std::string&motionName,const Affine2D&parent,float depth,float opacity,uint32_t parentAdd,uint32_t parentMul,unsigned parentBlend=0,const Image*replacement=nullptr,std::optional<const Image*>messageSurface=std::nullopt,unsigned windowAlpha=255,const std::map<unsigned,const Image*>*uiSlots=nullptr,const AnimationContext*external=nullptr,const Matrix3D*parent3D=nullptr,unsigned filterOverride=0,bool liveVideo=false,AssetReadAhead*worker=nullptr,bool asyncVideo=true,const Composite*replacementMedia=nullptr,bool exactVideo=false)const{
   if(standaloneVideo){
    if(opacity<=0)return;
-   auto image=standaloneFrame(ms,liveVideo,queue.supportsVideoSurfaces(),worker,asyncVideo);
-   if(!image){queue.waitForVideoFrame();return;}
+   auto image=standaloneFrame(ms,liveVideo,queue.supportsVideoSurfaces(),worker,asyncVideo,exactVideo);
+   queue.sampleVideo(bool(image));
+   if(!image)return;
    const auto&frame=queue.retainImage(std::move(image));
    const auto [width,height]=videoSize(*members.front().video,frame);
    const auto stretch=textureScale(width,height,frame);
@@ -723,9 +724,9 @@ struct Composite {
   const size_t messageSlot=messagePlaceholder.value_or(1);
   auto replacementFrame=[&](double time){
    auto&clip=replacementMedia->videoClip(0,replacementMedia->members.front(),worker);
-   auto frame=clip.at(time,liveVideo,queue.supportsVideoSurfaces(),false,worker,asyncVideo);
+   auto frame=clip.at(time,liveVideo,queue.supportsVideoSurfaces(),false,worker,asyncVideo,exactVideo);
    if(clip.audible)warn("replacement video nonzero audio requires mixer binding");
-   if(!frame)queue.waitForVideoFrame();
+   queue.sampleVideo(bool(frame));
    return frame?&queue.retainImage(std::move(frame)):nullptr;
   };
   for(size_t index=0;index<samples.size();index++){
@@ -872,17 +873,18 @@ struct Composite {
  const auto*slots=resolved.empty()?nullptr:&resolved;
  if(parent3D||k.rotationX||k.rotationY||k.z){
   auto matrix=combine(parent3D?*parent3D:from2D(parent),placement3D(k,unsigned(e.nested->definition.bounds[0]),unsigned(e.nested->definition.bounds[1])));
-  e.nested->enqueue(queue,nestedAnimationTime(e.nested->definition,k.childTime),e.nested->definition.motions[k.childMotion].name,{},depth+k.priority,k.alpha,k.addColor,k.mulColor,k.flags&0x7f,nullptr,std::nullopt,255,slots,&nestedContext,&matrix,filterOverride,liveVideo,worker,asyncVideo);continue;
+  e.nested->enqueue(queue,nestedAnimationTime(e.nested->definition,k.childTime),e.nested->definition.motions[k.childMotion].name,{},depth+k.priority,k.alpha,k.addColor,k.mulColor,k.flags&0x7f,nullptr,std::nullopt,255,slots,&nestedContext,&matrix,filterOverride,liveVideo,worker,asyncVideo,nullptr,exactVideo);continue;
  }
  auto local=imagePlacement(k.x,k.y,k.scaleX/100,k.scaleY/100,k.rotationZ,k.anchorX/100,k.anchorY/100,unsigned(e.nested->definition.bounds[0]),unsigned(e.nested->definition.bounds[1]));
- e.nested->enqueue(queue,nestedAnimationTime(e.nested->definition,k.childTime),e.nested->definition.motions[k.childMotion].name,affine(parent,local),depth+k.priority,k.alpha,k.addColor,k.mulColor,k.flags&0x7f,nullptr,std::nullopt,255,slots,&nestedContext,nullptr,filterOverride,liveVideo,worker,asyncVideo);
+ e.nested->enqueue(queue,nestedAnimationTime(e.nested->definition,k.childTime),e.nested->definition.motions[k.childMotion].name,affine(parent,local),depth+k.priority,k.alpha,k.addColor,k.mulColor,k.flags&0x7f,nullptr,std::nullopt,255,slots,&nestedContext,nullptr,filterOverride,liveVideo,worker,asyncVideo,nullptr,exactVideo);
  continue;
  }
    else if(!slot&&e.video){
     if(k.alpha<=0)continue;
     auto&clip=videoClip(index,e,worker);
-    auto image=clip.at(k.mediaTime,liveVideo,queue.supportsVideoSurfaces(),false,worker,asyncVideo);
-    if(!image){queue.waitForVideoFrame();continue;}
+    auto image=clip.at(k.mediaTime,liveVideo,queue.supportsVideoSurfaces(),false,worker,asyncVideo,exactVideo);
+    queue.sampleVideo(bool(image));
+    if(!image)continue;
     source=&queue.retainImage(std::move(image));
     if(k.kind!=3){
      const auto [width,height]=videoSize(*e.video,*source);
@@ -1505,12 +1507,21 @@ void SceneImages::transition(Layer&layer,const Layer&before,bool position,bool c
  if(position){add("x",640,loop);add("y",360,loop);add("z",0,loop);add("scalex",100,loop);add("scaley",100,loop);add("scalez",100,loop);add("rotx",0,loop);add("roty",0,loop);add("rotz",0,loop);add("pri",0,loop);}
  if(color){add("alpha",255);add("addcolor",0);add("mulcolor",0xffffff);}
 }
-void SceneImages::update(double ms){for(auto&entry:layers){auto&layer=entry.second;
+void SceneImages::update(double ms,uint64_t now){for(auto&entry:layers){auto&layer=entry.second;
  double speed=layer.params.count("speed")?numeric(layer.params.at("speed")):100;
  // The portrait exits at 3750 ms in the card's motion. Match its exit to
  // the 5000 ms script hold without changing this layer's authored speed.
  if(layer.path==eyecatchPath)speed*=0.75;
- layer.milliseconds+=ms*std::max(0.,speed)/100;
+ // Embedded motions can advance to the first visible video key before waiting.
+ const bool waitingForVideo=layer.videoStart==VideoStart::AwaitingPresentation||
+  (layer.videoStart==VideoStart::AwaitingSample&&layer.composite&&layer.composite->standaloneVideo);
+ double elapsed=waitingForVideo?0.:ms;
+ if(layer.videoFirstPresentedAt){
+  // The next frame interval may include time before the first submission.
+  if(now)elapsed=std::min(elapsed,double(now-std::min(now,*layer.videoFirstPresentedAt)));
+  layer.videoFirstPresentedAt.reset();
+ }
+ layer.milliseconds+=elapsed*std::max(0.,speed)/100;
  if(layer.waveMilliseconds>=0)layer.waveMilliseconds+=ms;
  if(layer.extension)layer.extensionMilliseconds+=ms*std::max(0.,speed)/100;
  for(auto&entry:layer.tweens){auto&t=entry.second;
@@ -1646,7 +1657,7 @@ SpeakerStyle SceneImages::speakerStyle()const{
  return {int(value(layer,"x",200)*captureWidth/canvas[0]),int(value(layer,"y",570)*captureHeight/canvas[1]),
          unsigned(value(layer,"fontsizeh",26)*captureHeight/canvas[1]),unsigned(value(layer,"fontcolor",0xffffff))};
 }
-bool SceneImages::command(const std::string&line){auto p=line.find(44);
+bool SceneImages::command(const std::string&line,bool startVideoOnPresentation){auto p=line.find(44);
  auto cmd=line.substr(1,p-1);
  if(p!=line.npos&&hasCamera&&cmd=="camera")return cameraCommand(line.substr(p+1));
  if(p!=line.npos&&hasNameText&&cmd=="name"){
@@ -1680,6 +1691,12 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
   }
  }
  auto&l=layers[cmd];
+ auto resetVideoStart=[&]{
+  const bool video=(l.composite&&l.composite->hasVideo)||l.replacementVideo;
+  l.videoStart=startVideoOnPresentation&&video?VideoStart::AwaitingSample:VideoStart::None;
+  l.videoSampledForPresentation=false;
+  l.videoFirstPresentedAt.reset();
+ };
  const std::map<std::string,std::string> faceDefaults{{"mode","auto"},{"disp","once"},{"show","false"},{"x","0"},{"y","0"},{"scalex","100"},{"scaley","100"},{"alpha","255"},{"pri","0"},{"align","left:top"},{"@face-active","false"}};
  // Imo_Image_DefaultParam is merged by clear:def, including animation state.
  static const std::map<std::string,std::string> imageDefaults{
@@ -1853,6 +1870,7 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
  l.pixels.reset();
  l.composite.reset();
  l.params["show"]="false";
+ resetVideoStart();
  continue;
  }
  if(message&&(key=="textareaw"||key=="textareah"||key=="fontsizew"||key=="fontsizeh")){
@@ -1955,15 +1973,17 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
   const bool keepMotion=l.params.count("motionkeep")&&l.params.at("motionkeep")=="true";
   const bool preserve=loaded==l.composite&&(keepMotion||(multipart&&!baseChanged));
   l.composite=std::move(loaded);l.path=path;
-  if(!preserve){l.milliseconds=0;l.audioMilliseconds=-1;}
+  if(!preserve){l.milliseconds=0;l.audioMilliseconds=-1;resetVideoStart();}
   return true;
  };
- if(baseChanged&&!file){if(!loadBase()){l.composite.reset();auto portrait=l.params.find("@portrait");l.path=portrait==l.params.end()?"":portrait->second;}return true;}
+ if(baseChanged&&!file){if(!loadBase()){l.composite.reset();auto portrait=l.params.find("@portrait");l.path=portrait==l.params.end()?"":portrait->second;resetVideoStart();}return true;}
+ if(!file&&before.replacementVideo!=l.replacementVideo)resetVideoStart();
  if(file){std::string f=l.params["file"];
  if(f=="none"||f=="none:none"){l.params.erase("@portrait");l.params.erase("@replacement");l.replacementVideo.reset();l.scriptReplacement.reset();l.path.clear();
  if(message&&l.params.erase("@hiding")&&!messageShow)l.params["show"]="false";
  l.pixels.reset();
  l.composite.reset();
+ resetVideoStart();
  return true;
  }if(chara)f=characterImageName(f,l.prefix);
  const std::string requested=(ui?"":chara?"chara/":face?(game_profile::story.legacyAvg?game_profile::story.legacyAvg->faceDirectory:"face/"):message?(alternateMessageWindow?"avg2/window/":"avg/window/"):"image/")+f;
@@ -1980,6 +2000,7 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
  l.composite=sceneComposite(path);
  l.milliseconds=0;
  l.audioMilliseconds=-1;
+ resetVideoStart();
  applyMessageVisibility();
  return true;
  }auto it=cache.find(path);
@@ -1990,6 +2011,7 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
  l.composite.reset();
  l.milliseconds=0;
  l.audioMilliseconds=-1;
+ resetVideoStart();
  if(qlie::diagnostics&&cacheMiss){
   std::ostringstream line;
   line<<"IMAGE loaded "<<path<<' '<<l.pixels->width<<'x'<<l.pixels->height<<'\n';
@@ -2149,6 +2171,20 @@ RenderQueue SceneImages::captureQueue(bool shaderMasks,bool nativeVideo,bool liv
  enqueue(queue,1,999,liveVideo);
  return queue;
 }
+RenderQueue SceneImages::captureStoryQueue(bool shaderMasks,bool nativeVideo){
+ for(auto& entry:layers)entry.second.videoSampledForPresentation=false;
+ auto queue=makeQueue(shaderMasks,nativeVideo);
+ enqueue(queue,1,999,true,true);
+ return queue;
+}
+void SceneImages::storyFramePresented(uint64_t now){
+ for(auto& entry:layers)if(entry.second.videoSampledForPresentation){
+  auto& layer=entry.second;
+  layer.videoStart=VideoStart::None;
+  layer.videoSampledForPresentation=false;
+  layer.videoFirstPresentedAt=now;
+ }
+}
 void SceneImages::prepareRestoredVideo(){
  const auto hasVideo=[](const auto& asset){return asset&&asset->hasVideo;};
  const bool visibleVideo=std::any_of(layers.begin(),layers.end(),[&](const auto& entry){
@@ -2180,7 +2216,7 @@ bool SceneImages::render(qlie::Bytes&out,unsigned pass,RenderTarget*target,float
  if(target)queue.draw(*target,1280,720);else queue.draw(out,1280,720);
  return queue.usesFieldPresentation();
 }
-void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool liveVideo)const{
+void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool liveVideo,bool trackVideoStarts)const{
  const float centerX=canvas[0]/2.f,centerY=canvas[1]/2.f;
  const auto priority=[](const Layer&layer){return value(layer,"pri",0)+value(layer,"addpri",0);};
  const auto camera=layers.find("camera");
@@ -2221,6 +2257,13 @@ void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool
  const auto message=layers.find("message");
  for(auto*l:sorted){
  auto beforeImages=queue.imageCount();
+ const bool startingVideo=trackVideoStarts&&l->videoStart!=VideoStart::None;
+ const auto noteVideoStart=[&]{
+  if(startingVideo){
+   l->videoStart=VideoStart::AwaitingPresentation;
+   l->videoSampledForPresentation=true;
+  }
+ };
  const std::string_view align=l->params.at("align");
  const auto colon=align.find(':');
  const auto xAlign=l->params.find("alignx"),yAlign=l->params.find("aligny");
@@ -2240,8 +2283,12 @@ void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool
  const bool filmLayer=l->composite&&l->composite->standaloneVideo;
  const auto alpha=get(l,"alpha",255);
  if(filmLayer&&alpha<=0)continue;
- auto film=filmLayer?l->composite->standaloneFrame(l->milliseconds,liveVideo,queue.supportsVideoSurfaces(),readAhead,asyncVideo):nullptr;
- if(filmLayer&&!film){queue.waitForVideoFrame();continue;}
+ auto film=filmLayer?l->composite->standaloneFrame(l->milliseconds,liveVideo,queue.supportsVideoSurfaces(),readAhead,asyncVideo,startingVideo):nullptr;
+ if(filmLayer){
+  queue.sampleVideo(bool(film));
+  noteVideoStart();
+  if(!film)continue;
+ }
  const auto*bitmap=film?film.get():l->pixels.get();
  const auto [w,h]=filmLayer?videoSize(*l->composite->members.front().video,*bitmap):
   l->composite?l->composite->dimensions():std::make_pair(bitmap->width,bitmap->height);
@@ -2328,7 +2375,9 @@ void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool
   std::optional<const Image*> messageSurface;
   if(messageLayer&&!legacyWindow)messageSurface=l->pixels.get();
   const float opacity=legacyWindow?alpha*windowAlpha/255.f:alpha;
-  l->composite->enqueue(queue,l->milliseconds,m==l->params.end()?"":m->second,placement,get(l,"pri",0),opacity,uint32_t(get(l,"addcolor",0)),uint32_t(get(l,"mulcolor",0xffffff)),blendMode,l->params.count("@portrait")?l->pixels.get():nullptr,messageSurface,windowAlpha,uiSlots.empty()?nullptr:&uiSlots,&external,spatial?&matrix:nullptr,textureFilter,liveVideo,readAhead,asyncVideo,l->replacementVideo.get());
+  const auto videoSamples=queue.videoSampleCount();
+  l->composite->enqueue(queue,l->milliseconds,m==l->params.end()?"":m->second,placement,get(l,"pri",0),opacity,uint32_t(get(l,"addcolor",0)),uint32_t(get(l,"mulcolor",0xffffff)),blendMode,l->params.count("@portrait")?l->pixels.get():nullptr,messageSurface,windowAlpha,uiSlots.empty()?nullptr:&uiSlots,&external,spatial?&matrix:nullptr,textureFilter,liveVideo,readAhead,asyncVideo,l->replacementVideo.get(),startingVideo);
+  if(queue.videoSampleCount()!=videoSamples)noteVideoStart();
   // Legacy AVG renders MessageText independently of WindowFrame.
   if(legacyWindow&&l->pixels)
    queue.image(*l->pixels,Affine2D{1,0,0,1,textX,textY},depth+10,alpha,0,0xffffff);

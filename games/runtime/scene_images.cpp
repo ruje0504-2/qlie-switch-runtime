@@ -1744,7 +1744,7 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
    for(const auto&part:parts)args.push_back(part.first+":"+part.second);
   }
  }
- Layer before=l;bool file=false,baseChanged=false,position=false,color=false,messageShow=false;
+ Layer before=l;bool file=false,baseChanged=false,position=false,color=false,messageShow=false,messageMotion=false;
  const unsigned replacementSlots=game_profile::story.legacyAvg?8:4;
  std::array<bool,8> replacementChanged{};
  bool startExtension=false;
@@ -1777,7 +1777,7 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
  if(key=="clear"&&v=="def"&&!face&&!ui){
   l=Layer{};
   l.params=message?messageDefaults:chara?charaDefaults:imageDefaults;
-  file=baseChanged=position=color=messageShow=false;
+  file=baseChanged=position=color=messageShow=messageMotion=false;
   colorTime.clear();moveTime.clear();onceTime.clear();beginPosition.clear();startExtension=false;
   replacementChanged.fill(false);continue;
  }
@@ -1868,14 +1868,17 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
  if(key=="x"||key=="y"||key=="z"||key=="ax"||key=="ay"||key=="az"||key=="scalex"||key=="scaley"||key=="scalez"||key=="rotx"||key=="roty"||key=="rotz"||key=="pri")position=true;
  if(key=="alpha"||key=="mulcolor"||key=="addcolor")color=true;
  if(key=="vol"&&std::stof(v)==0)l.audioStopPending=true;
- if(key=="motion"){l.milliseconds=0;l.audioMilliseconds=-1;if(chara)l.params["motionkeep"]="false";}
+ if(key=="motion"){l.milliseconds=0;l.audioMilliseconds=-1;if(chara)l.params["motionkeep"]="false";messageMotion=message;}
  if(key!="rep0"&&key!="rep1"&&key!="rep2"&&key!="rep3"&&key!="textarea"&&key!="fontsize"&&key!="fontcolor"&&key!="fontno"&&key!="imgfilter"&&key!="trans"&&key!="id"&&key!="mode"&&key!="disp"&&key!="base"&&key!="time"&&key!="speed"&&key!="move"&&key!="movepow"&&key!="ax"&&key!="ay"&&key!="az"&&key!="z"&&key!="scalez"&&key!="rotx"&&key!="roty"&&key!="vol"&&key!="voltype"&&key!="dchannel"&&key!="motion"&&key!="file"&&key!="x"&&key!="y"&&key!="scalex"&&key!="scaley"&&key!="alpha"&&key!="show"&&key!="pri"&&key!="align"&&key!="alignx"&&key!="aligny"&&key!="texfilter"&&key!="rotz"&&key!="mulcolor"&&key!="addcolor")QLIE_LOG_LINE(<<"PENDING-IMAGE-PROPERTY "<<cmd<<" "<<key<<"="<<v<<"\n");
  }
- if(messageShow&&l.composite){const std::string mode=l.params["show"]=="true"?"*Enable":"*Disable";
+ auto applyMessageVisibility=[&]{
+  if(!messageShow||!l.composite)return;
+  const std::string mode=l.params["show"]=="true"?"*Enable":"*Disable";
   if(findMotion(l.composite->definition,mode)){l.params["motion"]=mode;l.milliseconds=0;l.audioMilliseconds=-1;
    if(mode=="*Disable"){l.params["show"]="true";l.params["@hiding"]="true";}else l.params.erase("@hiding");
   }
- }
+ };
+ if(!file)applyMessageVisibility();
  // Imoscripter applies rep0..rep3 in order, each to member zero.
  for(unsigned i=0;i<replacementSlots;i++)if(replacementChanged[i]){
   auto replacement=l.params.at("rep"+std::to_string(i));std::string path;
@@ -1932,7 +1935,17 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
  }
  auto loadBase=[&](){auto base=l.params.find("base");if((!chara&&!face)||base==l.params.end()||base->second=="none"||base->second.empty())return false;
   std::string path=(face?(game_profile::story.legacyAvg?"":"face/"):"chara/")+base->second;if(!assets.exists(path)&&assets.exists(path+".b"))path+=".b";
-  if(!assets.exists(path))throw std::runtime_error("Missing character base "+path);
+  if(!assets.exists(path)){
+#ifdef QLIE_PROFILE_WHJ3
+   // Chapter 11 names a portrait as its motion base. The separately selected
+   // bitmap and the layer's movement provide the authored entrance.
+   if(multipart&&l.pixels&&base->second=="アリス_小_メイド2_01通常01"){
+    l.params.erase(base);
+    return false;
+   }
+#endif
+   throw std::runtime_error("Missing character base "+path);
+  }
   auto loaded=sceneComposite(path);
   // Multipart file changes replace slot zero without restarting the base motion.
   const bool keepMotion=l.params.count("motionkeep")&&l.params.at("motionkeep")=="true";
@@ -1944,6 +1957,7 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
  if(baseChanged&&!file){if(!loadBase()){l.composite.reset();auto portrait=l.params.find("@portrait");l.path=portrait==l.params.end()?"":portrait->second;}return true;}
  if(file){std::string f=l.params["file"];
  if(f=="none"||f=="none:none"){l.params.erase("@portrait");l.params.erase("@replacement");l.replacementVideo.reset();l.scriptReplacement.reset();l.path.clear();
+ if(message&&l.params.erase("@hiding")&&!messageShow)l.params["show"]="false";
  l.pixels.reset();
  l.composite.reset();
  return true;
@@ -1951,12 +1965,18 @@ bool SceneImages::command(const std::string&line){auto p=line.find(44);
  const std::string requested=(ui?"":chara?"chara/":face?(game_profile::story.legacyAvg?game_profile::story.legacyAvg->faceDirectory:"face/"):message?(alternateMessageWindow?"avg2/window/":"avg/window/"):"image/")+f;
  auto path=sceneResource(assets,requested,false);
  if(path.empty())throw std::runtime_error("Missing image "+requested);
+ if(message&&path!=l.path){
+  // A window's pending hide and animation belong to its own resource.
+  if(l.params.erase("@hiding")&&!messageShow)l.params["show"]="false";
+  if(!messageMotion)l.params["motion"]="0";
+ }
  l.path=path;
  if(chara||face)l.params["@portrait"]=path;
  if(sceneCompositePath(path)){l.pixels.reset();
  l.composite=sceneComposite(path);
  l.milliseconds=0;
  l.audioMilliseconds=-1;
+ applyMessageVisibility();
  return true;
  }auto it=cache.find(path);
  const bool cacheMiss=it==cache.end();

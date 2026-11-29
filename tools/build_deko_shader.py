@@ -78,7 +78,7 @@ def main():
     variant.add_argument("--base", action="store_true", help="build the fully covered opaque tile kernel")
     variant.add_argument("--video", action="store_true", help="build the native NV12 movie conversion kernel")
     variant.add_argument("--snow", action="store_true", help="build the WHJ6 snow compositor")
-    variant.add_argument("--fog", action="store_true", help="build the WHJ6 fog compositor")
+    variant.add_argument("--fog", action="store_true", help="build the grayscale fog compositor")
     variant.add_argument("--hardlight", action="store_true", help="build the WHJ6 grayscale hard-light compositor")
     variant.add_argument("--blizzard", action="store_true", help="build the WHJ6 layered snow compositor")
     variant.add_argument("--field", action="store_true", help="build the field presentation copy kernel")

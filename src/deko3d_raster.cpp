@@ -20,9 +20,11 @@ using namespace gpu;
 #include "deko_base.inc"
 #include "deko_video.inc"
 #include "deko_field.inc"
+#ifdef QLIE_WITH_DEKO_FOG
+#include "deko_fog.inc"
+#endif
 #ifdef QLIE_PROFILE_WHJ6
 #include "deko_snow.inc"
-#include "deko_fog.inc"
 #include "deko_hardlight.inc"
 #include "deko_blizzard.inc"
 #endif
@@ -55,8 +57,11 @@ class DekoScene final : public Scene {
  dk::UniqueMemBlock texels, drawBuffer, tileBuffer, imageDescriptors, repairTiles;
  dk::UniqueCmdBuf cmd;
  dk::Shader shader,motionShader,restoreShader,baseShader,videoShader,fieldShader;
+#ifdef QLIE_WITH_DEKO_FOG
+ dk::Shader fogShader;
+#endif
 #ifdef QLIE_PROFILE_WHJ6
- dk::Shader snowShader,fogShader,hardLightShader,blizzardShader;
+ dk::Shader snowShader,hardLightShader,blizzardShader;
 #endif
  std::map<uint32_t,VideoMapping> videoMaps;
  std::map<uint64_t,VideoTexture> videoTextures;
@@ -106,8 +111,11 @@ class DekoScene final : public Scene {
   if(!device)throw std::runtime_error("deko3d device creation");
   queue=dk::QueueMaker{device}.setFlags(DkQueueFlags_Graphics|DkQueueFlags_Compute)
          .setPerWarpScratchMemorySize(std::max<unsigned>({rasterScratchPerWarp,motionScratchPerWarp,restoreScratchPerWarp,baseScratchPerWarp,videoScratchPerWarp,fieldScratchPerWarp,
+#ifdef QLIE_WITH_DEKO_FOG
+          fogScratchPerWarp,
+#endif
 #ifdef QLIE_PROFILE_WHJ6
-          snowScratchPerWarp,fogScratchPerWarp,hardlightScratchPerWarp,blizzardScratchPerWarp,
+          snowScratchPerWarp,hardlightScratchPerWarp,blizzardScratchPerWarp,
 #endif
           DK_PER_WARP_SCRATCH_MEM_ALIGNMENT})).create();
   if(!queue)throw std::runtime_error("deko3d queue creation");
@@ -120,17 +128,27 @@ class DekoScene final : public Scene {
   constexpr size_t videoOffset=baseOffset+sizeof(baseDksh);
   static_assert(sizeof(videoDksh)%DK_SHADER_CODE_ALIGNMENT==0);
   constexpr size_t fieldOffset=videoOffset+sizeof(videoDksh);
-  constexpr size_t snowOffset=fieldOffset+sizeof(fieldDksh);
+  constexpr size_t fieldEnd=fieldOffset+sizeof(fieldDksh);
 #ifdef QLIE_PROFILE_WHJ6
+  constexpr size_t snowOffset=fieldEnd;
   static_assert(sizeof(snowDksh)%DK_SHADER_CODE_ALIGNMENT==0);
   constexpr size_t fogOffset=snowOffset+sizeof(snowDksh);
+#elif defined(QLIE_WITH_DEKO_FOG)
+  constexpr size_t fogOffset=fieldEnd;
+#endif
+#ifdef QLIE_WITH_DEKO_FOG
   static_assert(sizeof(fogDksh)%DK_SHADER_CODE_ALIGNMENT==0);
-  constexpr size_t hardLightOffset=fogOffset+sizeof(fogDksh);
+  constexpr size_t fogEnd=fogOffset+sizeof(fogDksh);
+#endif
+#ifdef QLIE_PROFILE_WHJ6
+  constexpr size_t hardLightOffset=fogEnd;
   static_assert(sizeof(hardlightDksh)%DK_SHADER_CODE_ALIGNMENT==0);
   constexpr size_t blizzardOffset=hardLightOffset+sizeof(hardlightDksh);
   constexpr size_t shaderBytes=blizzardOffset+sizeof(blizzardDksh);
+#elif defined(QLIE_WITH_DEKO_FOG)
+  constexpr size_t shaderBytes=fogEnd;
 #else
-  constexpr size_t shaderBytes=snowOffset;
+  constexpr size_t shaderBytes=fieldEnd;
 #endif
   code=allocate(shaderBytes+DK_SHADER_CODE_UNUSABLE_SIZE,Mapped|DkMemBlockFlags_Code);
   std::memcpy(code.getCpuAddr(),rasterDksh,sizeof(rasterDksh));
@@ -139,13 +157,15 @@ class DekoScene final : public Scene {
   std::memcpy(static_cast<uint8_t*>(code.getCpuAddr())+baseOffset,baseDksh,sizeof(baseDksh));
   std::memcpy(static_cast<uint8_t*>(code.getCpuAddr())+videoOffset,videoDksh,sizeof(videoDksh));
   std::memcpy(static_cast<uint8_t*>(code.getCpuAddr())+fieldOffset,fieldDksh,sizeof(fieldDksh));
+#ifdef QLIE_WITH_DEKO_FOG
+  std::memcpy(static_cast<uint8_t*>(code.getCpuAddr())+fogOffset,fogDksh,sizeof(fogDksh));
+  dk::ShaderMaker{code,fogOffset}.initialize(fogShader);
+  if(!fogShader.isValid()||fogShader.getStage()!=DkStage_Compute)throw std::runtime_error("deko3d fog shader");
+#endif
 #ifdef QLIE_PROFILE_WHJ6
   std::memcpy(static_cast<uint8_t*>(code.getCpuAddr())+snowOffset,snowDksh,sizeof(snowDksh));
   dk::ShaderMaker{code,snowOffset}.initialize(snowShader);
   if(!snowShader.isValid()||snowShader.getStage()!=DkStage_Compute)throw std::runtime_error("deko3d snow shader");
-  std::memcpy(static_cast<uint8_t*>(code.getCpuAddr())+fogOffset,fogDksh,sizeof(fogDksh));
-  dk::ShaderMaker{code,fogOffset}.initialize(fogShader);
-  if(!fogShader.isValid()||fogShader.getStage()!=DkStage_Compute)throw std::runtime_error("deko3d fog shader");
   std::memcpy(static_cast<uint8_t*>(code.getCpuAddr())+hardLightOffset,hardlightDksh,sizeof(hardlightDksh));
   dk::ShaderMaker{code,hardLightOffset}.initialize(hardLightShader);
   if(!hardLightShader.isValid()||hardLightShader.getStage()!=DkStage_Compute)throw std::runtime_error("deko3d hard-light shader");
@@ -438,9 +458,11 @@ class DekoScene final : public Scene {
   if(qlie::diagnostics&&sampleFrame){
    sampleTiles=workTiles.size();
    sampleBaseTiles=batches.count[DekoTileBatches::Base];
+#ifdef QLIE_WITH_DEKO_FOG
+   sampleFogTiles=batches.count[DekoTileBatches::Fog];
+#endif
 #ifdef QLIE_PROFILE_WHJ6
    sampleSnowTiles=batches.count[DekoTileBatches::Snow];
-   sampleFogTiles=batches.count[DekoTileBatches::Fog];
    sampleHardLightTiles=batches.count[DekoTileBatches::HardLight];
    sampleBlizzardTiles=batches.count[DekoTileBatches::Blizzard];
 #endif
@@ -464,7 +486,11 @@ class DekoScene final : public Scene {
   runBatch(shader,DekoTileBatches::General);
 #ifdef QLIE_PROFILE_WHJ6
   runBatch(snowShader,DekoTileBatches::Snow);
+#endif
+#ifdef QLIE_WITH_DEKO_FOG
   runBatch(fogShader,DekoTileBatches::Fog);
+#endif
+#ifdef QLIE_PROFILE_WHJ6
   runBatch(hardLightShader,DekoTileBatches::HardLight);
   if(blizzardCount){
    cmd.bindUniformBuffer(DkStage_Compute,1,drawBuffer.getGpuAddr(),DekoTileBatches::BlizzardUniformBytes);

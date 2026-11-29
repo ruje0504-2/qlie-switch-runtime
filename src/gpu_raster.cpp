@@ -297,6 +297,12 @@ void Scene::dispatch(const Image&i,Push&p,float alpha,uint32_t add,uint32_t mul,
   bool needOpacity=blend<2&&p.meta[3]==255;
   bool* monochrome=nullptr;
   uint32_t* screenCoverage=nullptr;
+#if defined(QLIE_PROFILE_WHJ5) && defined(QLIE_WITH_DEKO_FOG)
+  if(!i.videoSurface&&fogBitmap(p)){
+   needOpacity=true;
+   monochrome=&sources.monochrome;
+  }
+#endif
 #ifdef QLIE_PROFILE_WHJ6
   const bool fog=blend==2&&i.width==1920&&i.height==1080&&!i.videoSurface;
   const bool storm=blend==2&&i.width==960&&i.height==540&&!i.videoSurface&&p.meta[3]==255;

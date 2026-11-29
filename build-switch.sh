@@ -53,10 +53,14 @@ case "${QLIE_SWITCH_VULKAN:-$qlie_switch_vulkan_default}" in
 esac
 python3 tools/build_deko_shader.py --uam "$dkp/tools/bin/uam" --output build-switch/deko_raster.inc
 deko_game_profile=
+case "$qlie_game" in
+ whj5|whj6)
+  python3 tools/build_deko_shader.py --uam "$dkp/tools/bin/uam" --fog --output build-switch/deko_fog.inc
+  ;;
+esac
 if [ "$qlie_game" = whj6 ]; then
   deko_game_profile=--whj6
   python3 tools/build_deko_shader.py --uam "$dkp/tools/bin/uam" --snow --output build-switch/deko_snow.inc
-  python3 tools/build_deko_shader.py --uam "$dkp/tools/bin/uam" --fog --output build-switch/deko_fog.inc
   python3 tools/build_deko_shader.py --uam "$dkp/tools/bin/uam" --hardlight --output build-switch/deko_hardlight.inc
   python3 tools/build_deko_shader.py --uam "$dkp/tools/bin/uam" --blizzard --output build-switch/deko_blizzard.inc
 fi

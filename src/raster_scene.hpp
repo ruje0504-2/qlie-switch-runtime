@@ -7,6 +7,10 @@
 #include <cstring>
 #include <map>
 
+#if defined(QLIE_PROFILE_WHJ6) || (defined(QLIE_PROFILE_WHJ5) && defined(__SWITCH__))
+#define QLIE_WITH_DEKO_FOG
+#endif
+
 namespace whj2::gpu {
 struct Push {float p[4][4]{};int32_t rect[4]{};uint32_t meta[4]{},colors[4]{};};
 static_assert(sizeof(Push)==112,"Shader push layout");
@@ -40,6 +44,16 @@ inline AxisBounds axisBounds(const Push&p){
  float x=p.p[1][0],y=p.p[1][1],right=x+p.p[0][0]*p.meta[0],bottom=y+p.p[0][3]*p.meta[1];
  return {std::min(x,right),std::min(y,bottom),std::max(x,right),std::max(y,bottom)};
 }
+#ifdef QLIE_WITH_DEKO_FOG
+inline bool axisBitmap(const Push& p){
+ constexpr uint32_t allowed=0xffffu|524288u;
+ return !(p.meta[2]&~allowed)&&p.p[0][1]==0.f&&p.p[0][2]==0.f&&p.p[0][0]>0.f&&p.p[0][3]>0.f;
+}
+inline bool fogBitmap(const Push& p){
+ return axisBitmap(p)&&(p.meta[2]&0xffffu)==((2u<<8)|2u)&&
+        p.colors[0]==0&&p.colors[1]==0xffffff;
+}
+#endif
 inline bool coversCanvasWithSolid(const Push&p){
  return (p.meta[2]>>20)==0&&!(p.meta[2]&262144u)&&p.meta[0]==1&&p.meta[1]==1&&
         axisBounds(p).covers(0,0,Width,Height);

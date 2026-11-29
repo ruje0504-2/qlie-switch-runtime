@@ -45,10 +45,6 @@ struct Whj6SnowDraw {
   return {};
  }
 };
-inline bool axisBitmap(const Push& p){
- constexpr uint32_t allowed=0xffffu|524288u;
- return !(p.meta[2]&~allowed)&&p.p[0][1]==0.f&&p.p[0][2]==0.f&&p.p[0][0]>0.f&&p.p[0][3]>0.f;
-}
 inline unsigned blizzardDraw(const DrawData& draw,const DrawSources& source){
  const auto& p=draw.image;
  const auto blend=(p.meta[2]>>8)&255u;
@@ -61,11 +57,14 @@ inline unsigned blizzardDraw(const DrawData& draw,const DrawSources& source){
         p.p[1][0]==0.f&&p.p[1][1]==0.f&&
         p.rect[0]==0&&p.rect[1]==0&&p.rect[2]==int(Width)&&p.rect[3]==int(Height)?2:0;
 }
+#endif
+#ifdef QLIE_WITH_DEKO_FOG
 inline bool fogDraw(const DrawData& draw,const DrawSources& sources){
  const auto& p=draw.image;
- // The enlarged fog layers use the monochrome compositor over a saved prefix.
- return sources.opaque&&sources.monochrome&&axisBitmap(p)&&(p.meta[2]&0xffffu)==((2u<<8)|2u)&&
-        p.p[0][3]>=1.0625f&&p.colors[0]==0&&p.colors[1]==0xffffff;
+#ifdef QLIE_PROFILE_WHJ6
+ if(p.p[0][3]<1.0625f)return false;
+#endif
+ return sources.opaque&&sources.monochrome&&fogBitmap(p);
 }
 #endif
 
@@ -73,7 +72,13 @@ class DekoTileBatches {
 public:
  enum Kind : uint8_t { Motion,Base,General,
 #ifdef QLIE_PROFILE_WHJ6
-  Snow,Fog,HardLight,Blizzard,
+  Snow,
+#endif
+#ifdef QLIE_WITH_DEKO_FOG
+  Fog,
+#endif
+#ifdef QLIE_PROFILE_WHJ6
+  HardLight,Blizzard,
 #endif
   KindCount };
  static constexpr uint32_t AlignmentWords=64;
@@ -89,10 +94,17 @@ public:
 private:
  std::vector<Kind> drawKinds;
  std::array<Kind,TileCount> tileKinds{};
-#ifdef QLIE_PROFILE_WHJ6
- std::vector<Whj6SnowDraw> snowDraws;
+#ifdef QLIE_WITH_DEKO_FOG
  std::vector<AxisBounds> fogDraws;
  std::vector<uint8_t> fogOverlays;
+ bool fogTile(const uint32_t* ids,unsigned layers,uint32_t control,unsigned x,unsigned y)const{
+  // Only replay the moving cloud and normal sprites over the cached scene.
+  return control==0x80000000u&&fogDraws[ids[0]].covers(x,y,Tile,Tile)&&
+         std::all_of(ids+1,ids+layers,[this](uint32_t id){return fogOverlays[id]!=0;});
+ }
+#endif
+#ifdef QLIE_PROFILE_WHJ6
+ std::vector<Whj6SnowDraw> snowDraws;
  std::vector<uint8_t> blizzardDraws;
  std::vector<AxisBounds> hardLightDraws,alignedBases;
  bool snowTile(const uint32_t* ids,unsigned layers,uint32_t control,unsigned x,unsigned y)const{
@@ -102,11 +114,6 @@ private:
   return base.part==Whj6SnowDraw::Panorama&&snow.part==Whj6SnowDraw::Video&&
          base.bounds.covers(x,y,Tile,Tile)&&snow.bounds.covers(x,y,Tile,Tile)&&
          (layers==2||snowDraws[ids[2]].part==Whj6SnowDraw::Flash);
- }
- bool fogTile(const uint32_t* ids,unsigned layers,uint32_t control,unsigned x,unsigned y)const{
-  // Only replay the moving cloud and normal sprites over the cached scene.
-  return control==0x80000000u&&fogDraws[ids[0]].covers(x,y,Tile,Tile)&&
-         std::all_of(ids+1,ids+layers,[this](uint32_t id){return fogOverlays[id]!=0;});
  }
  bool hardLightTile(const uint32_t* ids,unsigned layers,uint32_t control,unsigned x,unsigned y)const{
   if(layers==1&&control==0x80000000u)return hardLightDraws[ids[0]].covers(x,y,Tile,Tile);
@@ -130,13 +137,15 @@ public:
   const auto& tiles=scene.workTiles;
   drawKinds.resize(frame.commands.size());
   bool hasBase=false,hasGeneral=false,hasSnow=false,hasFog=false,hasHardLight=false;
+#ifdef QLIE_WITH_DEKO_FOG
+  fogDraws.resize(frame.commands.size());
+  fogOverlays.resize(frame.commands.size());
+#endif
 #ifdef QLIE_PROFILE_WHJ6
   bufferedBlizzard.reset();
   unsigned blizzardLayers=0,stormLayers=0;
   blizzardDraws.resize(frame.commands.size());
   snowDraws.resize(frame.commands.size());
-  fogDraws.resize(frame.commands.size());
-  fogOverlays.resize(frame.commands.size());
   hardLightDraws.resize(frame.commands.size());
   alignedBases.resize(frame.commands.size());
 #endif
@@ -144,16 +153,18 @@ public:
    const auto& draw=frame.commands[i];
    drawKinds[i]=opaqueBaseDraw(draw,frame.sources[i])?Base:motionDraw(draw)?Motion:General;
    hasBase|=drawKinds[i]==Base;hasGeneral|=drawKinds[i]==General;
+#ifdef QLIE_WITH_DEKO_FOG
+   const bool fog=fogDraw(draw,frame.sources[i]);
+   fogDraws[i]=fog?axisBounds(draw.image):AxisBounds{};
+   hasFog|=fog;
+   fogOverlays[i]=axisBitmap(draw.image)&&((draw.image.meta[2]>>8)&255u)<2;
+#endif
 #ifdef QLIE_PROFILE_WHJ6
    blizzardDraws[i]=blizzardDraw(draw,frame.sources[i]);
    blizzardLayers+=blizzardDraws[i]>=2;
    stormLayers+=blizzardDraws[i]==3;
    snowDraws[i]=Whj6SnowDraw::classify(draw,frame.sources[i]);
    hasSnow|=snowDraws[i].part==Whj6SnowDraw::Video;
-   const bool fog=fogDraw(draw,frame.sources[i]);
-   fogDraws[i]=fog?axisBounds(draw.image):AxisBounds{};
-   hasFog|=fog;
-   fogOverlays[i]=axisBitmap(draw.image)&&((draw.image.meta[2]>>8)&255u)<2;
    const auto& p=draw.image;
    const bool hardLight=frame.sources[i].monochrome&&axisBitmap(p)&&((p.meta[2]>>8)&255u)==13&&
                         p.colors[0]==0&&p.colors[1]==0xffffff;
@@ -184,8 +195,14 @@ public:
    if(hasBlizzard&&h[2]&&blizzardTile(scene.workIndices.data()+h[1],h[2])){
     kind=Blizzard;bufferedBlizzard.set(tile);
    }
-   else if(hasFog&&h[2]&&fogTile(scene.workIndices.data()+h[1],h[2],h[3],x,y))kind=Fog;
-   else if(hasSnow&&h[2]>=2&&snowTile(scene.workIndices.data()+h[1],h[2],h[3],x,y))kind=Snow;
+   else
+#endif
+#ifdef QLIE_WITH_DEKO_FOG
+   if(hasFog&&h[2]&&fogTile(scene.workIndices.data()+h[1],h[2],h[3],x,y))kind=Fog;
+   else
+#endif
+#ifdef QLIE_PROFILE_WHJ6
+   if(hasSnow&&h[2]>=2&&snowTile(scene.workIndices.data()+h[1],h[2],h[3],x,y))kind=Snow;
    else if(hasHardLight&&h[2]&&hardLightTile(scene.workIndices.data()+h[1],h[2],h[3],x,y))kind=HardLight;
    else
 #endif

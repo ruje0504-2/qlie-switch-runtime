@@ -21,6 +21,9 @@ namespace {
 namespace fs=std::filesystem;
 constexpr char SlotMagic[]="QLS1",HistoryMagic[]="QLH1";
 constexpr size_t HistoryChunkRows=512,HashLength=64;
+constexpr std::string_view ChunkPrefix="h-",ChunkAlphabet="abcdefghijklmnopqrstuvwxyz234567";
+constexpr size_t ChunkNameLength=ChunkPrefix.size()+(HashLength*4+4)/5;
+static_assert(ChunkNameLength+sizeof(".tmp")<=0x40);
 constexpr std::array<const char*,15> Names{{".story",".text",".name",".images",".transition",".flow",
  ".message",".auto",".choice",".audio",".mixer",".history",".checkpoints",".thumbnail",".sequence"}};
 constexpr std::string_view Caption=".caption";
@@ -77,6 +80,26 @@ std::string digest(const qlie::Bytes& data){
 bool isDigest(std::string_view name){
  return name.size()==HashLength&&name.find_first_not_of("0123456789abcdef")==name.npos;
 }
+// SaveData has a 0x40-byte name field. Encode the full SHA-256 in lowercase
+// base32 for filenames, including room for the staging suffix and terminator.
+std::string historyChunkName(std::string_view id){
+ std::string name(ChunkPrefix);name.reserve(ChunkNameLength);
+ uint32_t bits=0;unsigned pending=0;
+ for(char digit:id){
+  bits=(bits<<4)|unsigned(digit<='9'?digit-'0':digit-'a'+10);
+  pending+=4;
+  if(pending>=5){
+   pending-=5;
+   name+=ChunkAlphabet[(bits>>pending)&31];
+  }
+ }
+ if(pending)name+=ChunkAlphabet[(bits<<(5-pending))&31];
+ return name;
+}
+bool isChunkName(std::string_view name){
+ return isDigest(name)||(name.size()==ChunkNameLength&&name.substr(0,ChunkPrefix.size())==ChunkPrefix&&
+                        name.substr(ChunkPrefix.size()).find_first_not_of(ChunkAlphabet)==name.npos);
+}
 bool hasMarker(const qlie::Bytes& data,const char* marker){return data.size()>=4&&std::memcmp(data.data(),marker,4)==0;}
 fs::path historyDirectory(const fs::path& root){return root/"history-chunks";}
 
@@ -120,14 +143,17 @@ void collectUnused(const fs::path& root){
   SaveSlotReader slot(prefix,ends(backup));
   if(slot.has(".history")){
    HistoryManifest history(slot.read(".history"));
-   referenced.insert(history.ids.begin(),history.ids.end());
+   for(const auto& id:history.ids){
+    referenced.insert(historyChunkName(id));
+    referenced.insert(id);
+   }
   }
  }
  bool removed=false;
  for(const auto& item:fs::directory_iterator(folder)){
   const auto name=item.path().filename().string();
-  const auto base=std::string_view(name).substr(0,HashLength);
-  if((isDigest(name)&&!referenced.count(name))||(isDigest(base)&&name.substr(HashLength)==".tmp"))
+  if((isChunkName(name)&&!referenced.count(name))||
+     (item.path().extension()==".tmp"&&isChunkName(item.path().stem().string())))
    removed|=fs::remove(item.path());
  }
  if(removed)commitSavePath((root/"history-chunks").string());
@@ -230,8 +256,11 @@ SavedHistory readSavedHistory(const SaveSlotReader& slot){
  StoreLock lock(root);
  SavedHistory result;
  result.binding=manifest.binding;
+ const auto chunks=historyDirectory(root);
  for(const auto& id:manifest.ids){
-  auto state=decompressSaveState(qlie::file((historyDirectory(root)/id).string()));
+  auto path=chunks/historyChunkName(id);
+  if(!fs::is_regular_file(path))path=chunks/id;
+  auto state=decompressSaveState(qlie::file(path.string()));
   if(digest(state)!=id)throw std::runtime_error("Shared history checksum mismatch");
   appendHistory(state,result.entries,HistoryChunkRows);
  }
@@ -263,7 +292,7 @@ void publishSaveSlot(const std::string& prefix,SaveParts parts,SharedHistory his
  try{
   if(!history.chunks.empty())fs::create_directories(chunks);
   for(auto& chunk:history.chunks){
-   const auto path=chunks/chunk.id;
+   const auto path=chunks/historyChunkName(chunk.id);
    if(fs::is_regular_file(path))continue;
    const auto staged=path.string()+".tmp";
    qlie::write_uncommitted_file(staged,compressSaveState(std::move(chunk.state)));

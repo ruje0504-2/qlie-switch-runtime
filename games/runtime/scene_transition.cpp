@@ -306,12 +306,10 @@ qlie::Bytes SceneTransition::save()const{
  w.str(effectPath);w.n(ruleMode);
  if(extended)w.n(unsigned(mode));
  auto writeFrame=[&](const Image&frame){
-#ifdef QLIE_PROFILE_WHJ3
   if(!frame.pixels.empty()){
-   w.blob(encodeSaveScreenshot(frame.pixels,Width,Height,savedSceneReduction));
+   w.blob(encodeSaveScreenshot(frame.pixels,Width,Height,gameSaveScreenshotReduction));
    return;
   }
-#endif
   w.blob(frame.pixels);
  };
  writeFrame(previous);
@@ -334,7 +332,7 @@ void SceneTransition::restore(const qlie::Bytes&bytes){
   auto size=r.n();
   if(size>bytes.size()-r.p)throw std::runtime_error("Transition saved dimensions");
   if(!size)return {};
-  Image frame{Width,Height,decodeSaveScreenshot(bytes.data()+r.p,size,Width,Height,savedSceneReduction)};
+  Image frame{Width,Height,decodeSaveScreenshot(bytes.data()+r.p,size,Width,Height,gameSaveScreenshotReduction)};
   r.p+=size;frame.version.publish();return frame;
  };
  auto old=readFrame();Image target;

@@ -45,7 +45,7 @@ if [ "$(uname -s)" = Darwin ]; then
   fi
 fi
 build_runtime() {
-  $cxx -std=c++17 $common $qlie_profile_flags $runtime_flags $codec_flags $qlie_scene_sources games/runtime/main.cpp $vulkan_source build/libqlie-runtime.a $mac_object $mac_frameworks $($pc --libs sdl2 freetype2 libavformat libavcodec libswscale libswresample libavutil libpng libjpeg) -o "build/$qlie_binary"
+  $cxx -std=c++17 $common $qlie_profile_flags $runtime_flags $codec_flags $($pc --cflags zlib) $qlie_scene_sources games/runtime/main.cpp $vulkan_source build/libqlie-runtime.a $mac_object $mac_frameworks $($pc --libs sdl2 freetype2 libavformat libavcodec libswscale libswresample libavutil libpng libjpeg zlib) -o "build/$qlie_binary"
 }
 if [ "${1:-}" = --runtime-only ]; then
   build_runtime

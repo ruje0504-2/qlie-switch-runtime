@@ -26,6 +26,7 @@
 #include "audio.hpp"
 #include "switch_threads.hpp"
 #include "switch_storage.hpp"
+#include "save_compression.hpp"
 #include "save_slot_write.hpp"
 #include "scene_images.hpp"
 #include "message_text.hpp"
@@ -156,7 +157,7 @@ struct PreparedSceneRestore {
   if(std::filesystem::exists(slot+".transition"))transition->restore(qlie::file(slot+".transition"));
   if(game_profile::story.historyJumpLimit){
    try{
-    if(std::filesystem::exists(slot+".checkpoints"))history.emplace(qlie::file(slot+".checkpoints"));
+    if(std::filesystem::exists(slot+".checkpoints"))history.emplace(decompressSaveState(qlie::file(slot+".checkpoints")));
    }catch(const std::exception&e){QLIE_LOGF("LOAD optional history checkpoints: %s\n",e.what());}
   }
  }
@@ -1572,9 +1573,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
     qlie::Bytes thumb(160*90*4);
     for(unsigned y=0;y<90;y++)for(unsigned x=0;x<160;x++)for(unsigned c=0;c<4;c++)
      thumb[(y*160+x)*4+c]=scene[((y*8)*1280+x*8)*4+c];
-#ifdef QLIE_PROFILE_WHJ3
     thumb=whj2::encodeSaveScreenshot(thumb,160,90);
-#endif
     write(".thumbnail",std::move(thumb));
    }
    write(".text",qlie::Bytes(text.begin(),text.end()));
@@ -1605,12 +1604,12 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    }
    if constexpr (game_profile::storyAudioTracks>3)mixer.n(bgvMode);
    write(".mixer",std::move(mixer.bytes));
-   auto historyData=whj2::saveHistory(history);
+   auto historyData=whj2::compressSaveState(whj2::saveHistory(history));
    auto storyData=story.save();
    const auto historyHash=game_profile::story.historyJumpLimit?qlie::hash(historyData):0;
    write(".history",std::move(historyData));
    if(game_profile::story.historyJumpLimit)
-    write(".checkpoints",saveHistoryCheckpoints(qlie::hash(storyData),historyHash));
+    write(".checkpoints",whj2::compressSaveState(saveHistoryCheckpoints(qlie::hash(storyData),historyHash)));
    write(".story",std::move(storyData));
    if(output)output->publish();
 #ifdef QLIE_PROFILE_WHJ6
@@ -1788,9 +1787,9 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   if(std::filesystem::exists(path+".auto"))result.autoPlay.restore(qlie::file(path+".auto"));
   else result.autoPlay.page(settings.get("AutoClickWait"));
   if(std::filesystem::exists(path+".history")){
-   const auto historyData=qlie::file(path+".history");
-   result.history=whj2::restoreHistory(historyData);
+   auto historyData=qlie::file(path+".history");
    if(game_profile::story.historyJumpLimit)result.historyHash=qlie::hash(historyData);
+   result.history=whj2::restoreHistory(whj2::decompressSaveState(std::move(historyData)));
   }
   if(result.story.awaiting){
    result.choice=std::make_unique<whj2::ChoiceScreen>(assets,*messageText,gameSceneSize);

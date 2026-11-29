@@ -45,7 +45,6 @@ struct ImagePatches {uint64_t sourceVersion=0;std::vector<ImagePatch> regions;};
 struct Member {std::string type,name;qlie::Bytes data;size_t dataOffset=0,storedSize=0;};
 std::vector<Member> abmp(const qlie::Bytes&);
 Image image(const qlie::Bytes&);
-inline constexpr unsigned savedSceneReduction=4;
 qlie::Bytes encodeSaveScreenshot(const qlie::Bytes&,unsigned width,unsigned height,unsigned reduction=1);
 qlie::Bytes decodeSaveScreenshot(const uint8_t*,size_t,unsigned width,unsigned height,unsigned reduction=1);
 ImageAlphaBounds findImageAlphaBounds(const Image&);

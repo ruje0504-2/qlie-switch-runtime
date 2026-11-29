@@ -28,6 +28,11 @@ namespace game_profile=whj2::profile;
 #if !defined(QLIE_PROFILE_WHJ1)&&!defined(QLIE_PROFILE_WHJ6)
 inline constexpr auto& gameSettingsLayout=whj2::standardSettingsLayout;
 #endif
+#ifdef QLIE_PROFILE_WHJ3
+inline constexpr unsigned gameSaveScreenshotReduction=4;
+#else
+inline constexpr unsigned gameSaveScreenshotReduction=1;
+#endif
 #if defined(QLIE_PROFILE_WHJ6)
 inline constexpr auto gameSceneSize=game_profile::sceneSize;
 #else

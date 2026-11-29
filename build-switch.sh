@@ -71,7 +71,7 @@ $cc -std=c11 $flags -c src/switch_stdio.c -o build-switch/switch_stdio.o
 flags="$flags -ffp-contract=off -DWHJ2_WITH_DEKO3D $vulkan_flags"
 
 link_runtime(){
- $cxx -std=c++17 $flags $qlie_profile_flags $($pc --cflags sdl2 freetype2 libpng libjpeg) -L"$dkp/libnx/lib" -specs="$dkp/libnx/switch.specs" $qlie_scene_sources games/runtime/joycon.cpp games/runtime/main.cpp build-switch/gpu_raster.o build-switch/deko3d_raster.o build-switch/switch_stdio.o $vulkan_objects build-switch/libqlie-runtime.a -Wl,-u,qlie_build_revision -Wl,--start-group "$@" $($pc --libs sdl2 freetype2 libpng libjpeg libavformat libavcodec libswscale libswresample libavutil) -lexpat -lzstd -ldeko3d -lpthread -lnx -Wl,--end-group -o "build-switch/$qlie_binary.elf"
+ $cxx -std=c++17 $flags $qlie_profile_flags $($pc --cflags sdl2 freetype2 libpng libjpeg zlib) -L"$dkp/libnx/lib" -specs="$dkp/libnx/switch.specs" $qlie_scene_sources games/runtime/joycon.cpp games/runtime/main.cpp build-switch/gpu_raster.o build-switch/deko3d_raster.o build-switch/switch_stdio.o $vulkan_objects build-switch/libqlie-runtime.a -Wl,-u,qlie_build_revision -Wl,--start-group "$@" $($pc --libs sdl2 freetype2 libpng libjpeg libavformat libavcodec libswscale libswresample libavutil zlib) -lexpat -lzstd -ldeko3d -lpthread -lnx -Wl,--end-group -o "build-switch/$qlie_binary.elf"
 }
 if [ -n "$vulkan_objects" ]; then
   link_runtime -Wl,--wrap=nak_debug_flags -L"$mesa/lib" "$mesa/lib/libvulkan.a" "$rust"/*.rlib

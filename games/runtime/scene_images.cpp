@@ -2384,11 +2384,7 @@ qlie::Bytes SceneImages::save()const{StateWriter w;
  if(captured){
   w.str(capturePixels);
   const auto& pixels=l.scriptReplacement->pixels;
-#ifdef QLIE_PROFILE_WHJ3
-  w.blob(encodeSaveScreenshot(pixels,captureWidth,captureHeight,savedSceneReduction));
-#else
-  w.blob(pixels);
-#endif
+  w.blob(encodeSaveScreenshot(pixels,captureWidth,captureHeight,gameSaveScreenshotReduction));
  }
  if(activeExtension){
   if constexpr(game_profile::explicitCharacterExtensions){
@@ -2441,7 +2437,7 @@ void SceneImages::restore(const qlie::Bytes&b){StateReader r{b};
  if(k=="@wave-clock")l.waveMilliseconds=std::stoull(v)/1000.;
  else if(game_profile::captureReplacements&&k==capturePixels){
   auto pixels=decodeSaveScreenshot(reinterpret_cast<const uint8_t*>(v.data()),v.size(),
-                                   captureWidth,captureHeight,savedSceneReduction);
+                                   captureWidth,captureHeight,gameSaveScreenshotReduction);
   l.scriptReplacement=sceneBitmap(Image{captureWidth,captureHeight,std::move(pixels)});
  }else if(k=="@extension-ms"){savedExtension=true;l.extensionMilliseconds=std::stod(v);}
  else if(k=="@extension-clock")l.extensionMilliseconds=std::stoull(v)/1000.;

@@ -77,6 +77,10 @@ static std::string selectedRenderer(){
 #endif
 }
 #endif
+static std::string scriptMovieFile(const std::string& arguments){
+ // AVG movie commands can append playback parameters after the quoted path.
+ return whj2::split(arguments,',').front();
+}
 static std::vector<uint32_t> utf8(const std::string&s){std::vector<uint32_t>o;
  for(size_t p=0;p<s.size();){unsigned c=uint8_t(s[p++]),n=0;
  if(c>=240){c&=7;
@@ -670,7 +674,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
    }
    auto comma=line.find(',');auto cmd=line.substr(0,comma);
    if(cmd=="^movie"){
-    auto path=movie->assetPath(line.substr(comma+1));
+    auto path=movie->assetPath(scriptMovieFile(line.substr(comma+1)));
     if(assets.exists(path)){
      if(endingWait&&imminentMovie.empty())imminentMovie=path;
      else if(path!=imminentMovie)add(path,Kind::Movie);
@@ -1330,7 +1334,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #endif
  if(e.type=="command"&&e.value.rfind("^movie,",0)==0){
  resetOutgoingScene();
- movie->open(e.value.substr(7));
+ movie->open(scriptMovieFile(e.value.substr(7)));
  text="";
  name="";
  return;

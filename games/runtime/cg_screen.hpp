@@ -15,12 +15,14 @@ class CgScreen {
  std::string displayedCount;
  bool prepared=false,opened=false,viewing=false,viewReady=false;unsigned page=0,group=0,variant=0,zoom=1;int selected=0;double elapsed=0;float pointerX=640,pointerY=360;
  unsigned requestedVariant=0;
-#ifdef QLIE_PROFILE_WHJ6
- bool viewControls=true;
+ mutable bool awaitingViewFrame=false;
  bool reverseView=false;
  std::string prefetchedView;
  void prefetchView(const std::string&);
  void cancelViewPrefetch();
+ bool drawView(qlie::Bytes*,RenderTarget*)const;
+#ifdef QLIE_PROFILE_WHJ6
+ bool viewControls=true;
  void setViewControls(bool);
 #endif
  void prepareLayout();void setup();void highlight();void requestView(unsigned);void cancelViewRequest();void closeView();void loadView();void positionView();bool exists(int)const;
@@ -38,7 +40,7 @@ public:
  void update(double);void draw(qlie::Bytes&,const Affine2D* view=nullptr)const;void move(int,int);Action confirm();Action tap(float,float);Action back();void toggleZoom();void pan(float,float);void panDelta(float,float);
  void draw(RenderTarget&,const Affine2D* view=nullptr)const;
  std::set<std::string> takeShownFiles(){return viewScene.takeShownFiles();}
- bool viewLoaded()const{return viewing&&viewReady&&pendingView.empty();}
+ bool viewLoaded()const{return viewing&&viewReady&&pendingView.empty()&&!awaitingViewFrame;}
  unsigned pageIndex()const{return page;}unsigned variantIndex()const{return variant;}unsigned zoomLevel()const{return zoom;}int selection()const{return selected;}
 };
 }

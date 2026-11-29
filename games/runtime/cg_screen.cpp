@@ -2,6 +2,7 @@
 #include "cg_screen.hpp"
 #include "asset_read_ahead.hpp"
 #include "profile.hpp"
+#include "render_queue.hpp"
 #include <algorithm>
 #ifdef QLIE_PROFILE_WHJ6
 #include "profiles/whj6/ui.hpp"
@@ -9,13 +10,20 @@
 namespace whj2 {
 namespace {
 constexpr auto openingBitmaps="@cg/opening-bitmaps";
+#if defined(QLIE_PROFILE_WHJ3) || defined(QLIE_PROFILE_WHJ5)
+constexpr bool prefetchFirstFrame=true;
+#else
+constexpr bool prefetchFirstFrame=false;
+#endif
 #ifdef QLIE_PROFILE_WHJ6
+constexpr bool prefetchVariants=true;
 constexpr auto lockedThumbnail="script/albummode/cg_hide.png";
 constexpr const char* whj6ViewAssets[]={"前へ","拡大","閉じる","次へ","戻る"};
 constexpr int whj6ViewY[]={965,825,755,895,1035};
 constexpr int albumX(unsigned index){return 55+int(index%6)*305;}
 constexpr int albumY(unsigned index){return 170+int(index/6)*200;}
 #else
+constexpr bool prefetchVariants=prefetchFirstFrame;
 constexpr auto lockedThumbnail="script/albummode/サムネイル_no_image.png";
 #endif
 }
@@ -95,10 +103,7 @@ bool CgScreen::open(){
  }
  close();
  if(!prepared)prepareLayout();
-#ifdef QLIE_PROFILE_WHJ6
- // The album replaces story look-ahead. Free unused hints before warming its selection.
- if(readAhead)readAhead->retain({});
-#endif
+ if(prefetchVariants&&readAhead)readAhead->retain({});
  opened=true;page=0;selected=pageCount()?0:navigationStart()+3;
  setup();
  return true;
@@ -124,16 +129,17 @@ void CgScreen::highlight(){
  for(int i=0;i<pageButtons();++i)
   whj6::ui::focus(menuScene,"ui_cg_page"+std::to_string(i),selected==24+i,false,page==unsigned(i));
  for(int i=0;i<4;++i)whj6::ui::focus(menuScene,"ui_cg_nav"+std::to_string(i),selected==navigationStart()+i,i==0);
- if(exists(selected)&&catalog.unlocked(page*24+unsigned(selected),progress))
-  prefetchView(catalog.items()[page*24+unsigned(selected)].files.front());
- else cancelViewPrefetch();
 #else
  for(unsigned i=0;i<24;i++){auto index=page*24+i;if(index>=catalog.items().size())continue;auto mode=!catalog.unlocked(index,progress)?"*OnLock":selected==int(i)?"*OnMouse":"*OffMouse";menuScene.setUiMotion("ui_cg_item"+std::to_string(i),mode);}
  for(int i=0;i<pageButtons();i++)menuScene.setUiMotion("ui_cg_page"+std::to_string(i),page==unsigned(i)?"*OnCheck":selected==24+i?"*OnMouse":"*OffMouse");
  for(int i=game_profile::story.legacyAvg?3:0;i<4;i++)menuScene.setUiMotion("ui_cg_nav"+std::to_string(i),i==0?"*OnLock":selected==navigationStart()+i?"*OnMouse":"*OffMouse");
 #endif
+ if constexpr(prefetchVariants){
+  if(exists(selected)&&catalog.unlocked(page*24+unsigned(selected),progress))
+   prefetchView(catalog.items()[page*24+unsigned(selected)].files.front());
+  else cancelViewPrefetch();
+ }
 }
-#ifdef QLIE_PROFILE_WHJ6
 void CgScreen::cancelViewPrefetch(){
  if(readAhead&&!prefetchedView.empty())readAhead->discard(prefetchedView);
  prefetchedView.clear();
@@ -143,32 +149,32 @@ void CgScreen::prefetchView(const std::string&file){
  auto key=qlie::canonical(file);
  if(prefetchedView==key)return;
  cancelViewPrefetch();
- if(viewScene.warmFile(file))prefetchedView=std::move(key);
+ if(viewScene.warmFile(file,false,prefetchFirstFrame))prefetchedView=std::move(key);
 }
-#endif
 void CgScreen::cancelViewRequest(){
  if(readAhead&&!pendingView.empty())readAhead->discard(pendingView);
  pendingView.clear();
 }
 void CgScreen::requestView(unsigned selection){
  const auto&file=catalog.items()[group].files[selection];
-#ifdef QLIE_PROFILE_WHJ6
- auto key=qlie::canonical(file);
- if(pendingView==key){requestedVariant=selection;return;}
- if(viewReady&&selection==variant){
-  cancelViewRequest();
-  requestedVariant=selection;
-  return;
+ if constexpr(prefetchVariants){
+  auto key=qlie::canonical(file);
+  if(pendingView==key){requestedVariant=selection;return;}
+  if(viewReady&&selection==variant){
+   cancelViewRequest();
+   requestedVariant=selection;
+   return;
+  }
+  // A confirmed selection claims the existing background request for this file.
+  if(prefetchedView==key)prefetchedView.clear();
+  else cancelViewPrefetch();
  }
- // A confirmed selection claims the existing background request for this file.
- if(prefetchedView==key)prefetchedView.clear();
- else cancelViewPrefetch();
-#endif
  cancelViewRequest();
  requestedVariant=selection;
  if(readAhead&&viewScene.warmFile(file,true,true)){
   pendingView=qlie::canonical(file);
-  return;
+  if(!readAhead->ready(pendingView))return;
+  pendingView.clear();
  }
  loadView();
 }
@@ -196,13 +202,11 @@ void CgScreen::loadView(){
 #endif
   displayedCount=std::move(count);
  }
- viewReady=true;positionView();viewFade.present();
-#ifdef QLIE_PROFILE_WHJ6
- if(files.size()>1){
+ viewReady=true;awaitingViewFrame=true;positionView();viewFade.present();
+ if(prefetchVariants&&files.size()>1){
   const auto next=(variant+(reverseView?files.size()-1:1))%files.size();
   if(files[next]!=file)prefetchView(files[next]);
  }
-#endif
 }
 void CgScreen::positionView(){
  const auto size=viewScene.dimensions("ui_cg_view");
@@ -216,9 +220,10 @@ void CgScreen::positionView(){
  viewScene.command("^ui_cg_view,x:"+std::to_string(x)+",y:"+std::to_string(y)+",scalex:"+percent+",scaley:"+percent);
 }
 void CgScreen::closeView(){cancelViewRequest();viewFade.reset();viewing=viewReady=false;viewScene.removeUiLayer("ui_cg_view",true);
-#ifdef QLIE_PROFILE_WHJ6
- cancelViewPrefetch();
+ awaitingViewFrame=false;
+ if(prefetchVariants)cancelViewPrefetch();
  reverseView=false;
+#ifdef QLIE_PROFILE_WHJ6
  setViewControls(true);
  if(prepared)whj6::ui::focus(viewScene,"ui_cg_viewbutton1",false);
 #endif
@@ -240,10 +245,30 @@ void CgScreen::update(double ms){
  if(!pendingView.empty()&&readAhead->ready(pendingView)){
   loadView();pendingView.clear();return;
  }
- if(viewing&&viewReady){viewScene.update(ms);viewFade.update(ms);}else menuScene.update(ms);
+ if(viewing&&viewReady){
+  viewScene.update(ms);
+  if(!awaitingViewFrame)viewFade.update(ms);
+ }else menuScene.update(ms);
 }
-void CgScreen::draw(qlie::Bytes&out,const Affine2D*view)const{if(viewing&&viewReady){viewScene.draw(out,readAhead!=nullptr);viewFade.blend(out);}else menuScene.draw(out,false,view);}
-void CgScreen::draw(RenderTarget&out,const Affine2D*view)const{if(viewing&&viewReady){viewScene.draw(out,readAhead!=nullptr);viewFade.blend(out);}else menuScene.draw(out,false,view);}
+bool CgScreen::drawView(qlie::Bytes* pixels,RenderTarget* target)const{
+ if(!viewing||!viewReady)return false;
+ const auto queue=viewScene.captureQueue(target&&target->supportsMasks(),target&&target->supportsVideoSurfaces(),readAhead!=nullptr);
+ if(awaitingViewFrame){
+  awaitingViewFrame=queue.waitingForVideoFrame();
+  if(awaitingViewFrame&&!viewFade.isActive())return false;
+ }
+ // Keep the previous picture at full opacity until the incoming video is visible.
+ if(target){
+  if(!awaitingViewFrame)queue.draw(*target,1280,720);
+  viewFade.blend(*target);
+ }else{
+  if(!awaitingViewFrame)queue.draw(*pixels,1280,720);
+  viewFade.blend(*pixels);
+ }
+ return true;
+}
+void CgScreen::draw(qlie::Bytes&out,const Affine2D*view)const{if(!drawView(&out,nullptr))menuScene.draw(out,false,view);}
+void CgScreen::draw(RenderTarget&out,const Affine2D*view)const{if(!drawView(nullptr,&out))menuScene.draw(out,false,view);}
 void CgScreen::pan(float x,float y){pointerX=std::clamp(x,0.f,1280.f);pointerY=std::clamp(y,0.f,720.f);if(viewing&&viewReady)positionView();}
 void CgScreen::panDelta(float x,float y){pan(pointerX+x,pointerY+y);}
 void CgScreen::toggleZoom(){if(viewing&&viewReady){zoom=zoom==1?2:1;positionView();
@@ -253,9 +278,7 @@ void CgScreen::toggleZoom(){if(viewing&&viewReady){zoom=zoom==1?2:1;positionView
 }}
 CgScreen::Action CgScreen::back(){if(viewing){if(zoom==2)toggleZoom();else closeView();}else return Back;return None;}
 void CgScreen::move(int x,int y){if(!opened||elapsed<250)return;if(viewing){if(x){
-#ifdef QLIE_PROFILE_WHJ6
- reverseView=x<0;
-#endif
+ if(prefetchVariants)reverseView=x<0;
  auto count=catalog.items()[group].files.size();requestView(unsigned((int(requestedVariant)+x+int(count))%int(count)));}if(y)panDelta(0,y*40);return;}
  const int navigation=navigationStart();
  if(selected<24){

@@ -2140,9 +2140,9 @@ void SceneImages::draw(RenderTarget&target,bool liveVideo,const Affine2D*view)co
 void SceneImages::drawScene(RenderTarget&target,bool liveVideo)const{qlie::Bytes unused;render(unused,1,&target,999,liveVideo);}
 void SceneImages::drawFaces(RenderTarget&target)const{qlie::Bytes unused;render(unused,2,&target);}
 void SceneImages::drawMessages(RenderTarget&target)const{qlie::Bytes unused;render(unused,3,&target);}
-RenderQueue SceneImages::captureQueue(bool shaderMasks,bool nativeVideo)const{
+RenderQueue SceneImages::captureQueue(bool shaderMasks,bool nativeVideo,bool liveVideo)const{
  auto queue=makeQueue(shaderMasks,nativeVideo);
- enqueue(queue,1,999,true);
+ enqueue(queue,1,999,liveVideo);
  return queue;
 }
 RenderQueue SceneImages::makeQueue(bool shaderMasks,bool nativeVideo,const Affine2D*view)const{

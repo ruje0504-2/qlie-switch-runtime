@@ -80,6 +80,7 @@ class SceneImages {
  void enqueue(RenderQueue&,unsigned pass,float maxPriority,bool liveVideo,bool trackVideoStarts=false)const;
  std::string mappedFace(std::string)const;
  std::string faceResource(const std::string&,bool packedOnly)const;
+ void resolveFaceBitmapBase(std::vector<std::string>&,bool packedOnly)const;
  std::string legacyFaceResource(const std::string& body,bool packedOnly)const;
  std::string expand(std::string,const std::string&)const;
 public:

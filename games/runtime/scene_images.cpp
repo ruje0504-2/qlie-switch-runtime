@@ -1117,6 +1117,7 @@ std::vector<std::string> SceneImages::warmPaths(const std::string&line,Character
  std::string base,extension;
  // An authored template can supply the window, effect or actor's motion file.
  auto args=sceneFields(expand(line.substr(comma+1),multipart?"chara8e":chara?"chara":face?"face":message?"message":"image"));
+ if(face)resolveFaceBitmapBase(args,true);
  if(multipart){
   if(collectCharacterParts(args,parts))args.push_back("file:"+characterPartsName(parts));
   if(future)future->parts.insert_or_assign(cmd,std::move(parts));
@@ -1682,6 +1683,7 @@ bool SceneImages::command(const std::string&line,bool startVideoOnPresentation){
  if(!ui&&!chara&&!face&&!message&&cmd.rfind("bg",0)!=0&&cmd!="effect"&&cmd!="env"&&!imageObjects.count(cmd))return false;
  const bool multipart=splitCharacters.count(cmd)!=0;
  auto args=sceneFields(expand(p==line.npos?"":line.substr(p+1),multipart?"chara8e":chara?"chara":face?"face":message?"message":"image"));
+ if(face)resolveFaceBitmapBase(args,false);
  std::shared_ptr<const Image> snapshot;
  if constexpr(game_profile::captureReplacements){
   const auto capture=[](const std::string& field){
@@ -2047,6 +2049,28 @@ std::string SceneImages::faceResource(const std::string&name,bool packedOnly)con
   if(packedOnly?assets.inPack(path):assets.exists(path))return path;
  }
  return {};
+}
+void SceneImages::resolveFaceBitmapBase(std::vector<std::string>& args,bool packedOnly)const{
+ if(game_profile::story.legacyAvg)return;
+ const auto base=std::find_if(args.rbegin(),args.rend(),[](const auto& field){
+  return field.rfind("base:",0)==0;
+ });
+ if(base==args.rend())return;
+ const auto name=base->substr(5);
+ if(name.empty()||name=="none")return;
+ const auto requested="face/"+name;
+ const auto exists=[&](const std::string& path){
+  return packedOnly?assets.inPack(path):assets.exists(path);
+ };
+ // Keep an authored animation when the same portrait also has a bitmap.
+ if((sceneCompositePath(requested)&&exists(requested))||exists(requested+".b"))return;
+ auto bitmap=sceneResource(assets,requested,packedOnly);
+ if(bitmap.empty())bitmap=faceResource(name,packedOnly);
+ if(bitmap.empty()||sceneCompositePath(bitmap))return;
+ *base="base:none";
+ if(std::none_of(args.begin(),args.end(),[](const auto& field){
+  return field.rfind("file:",0)==0;
+ }))args.push_back("file:"+bitmap.substr(5));
 }
 std::string SceneImages::legacyFaceResource(const std::string&body,bool packedOnly)const{
  if(body.rfind("charaimage/",0)!=0)return {};

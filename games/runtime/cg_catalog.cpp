@@ -8,10 +8,11 @@
 #include "profiles/whj6/catalogs.hpp"
 #endif
 namespace whj2 {
+CgCatalog::CgCatalog(qlie::Assets&assets,[[maybe_unused]] bool extendedRoots){
 #ifdef QLIE_PROFILE_WHJ6
-CgCatalog::CgCatalog(qlie::Assets&assets,bool):entries(whj6::catalogs::gallery(assets)){}
+ entries=whj6::catalogs::gallery(assets);
 #else
-CgCatalog::CgCatalog(qlie::Assets&assets,bool extendedRoots){std::istringstream input(assets.text("script/albummode/list.txt"));std::string line;
+ std::istringstream input(assets.text("script/albummode/list.txt"));std::string line;
  const std::vector<const char*> prefixes=game_profile::story.legacyAvg?std::vector<const char*>{"image/"}:extendedRoots?
   std::vector<const char*>{"image/ev/","image/movie/","image/cutin/"}:
   std::vector<const char*>{"image/ev/"};
@@ -34,7 +35,9 @@ CgCatalog::CgCatalog(qlie::Assets&assets,bool extendedRoots){std::istringstream 
   if(!found&&!extendedRoots)QLIE_LOG_LINE(<<"CG-CATALOG missing authored entry "<<row[i]<<'\n');
  }
  if(entry.files.empty()||!assets.exists(entry.thumbnail)){throw std::runtime_error("Incomplete CG group: "+entry.thumbnail);}entries.push_back(std::move(entry));
- }}
+ }
 #endif
+ for(const auto& entry:entries)files.insert(entry.files.begin(),entry.files.end());
+}
 bool CgCatalog::unlocked(size_t index,const Progress&progress)const{for(auto&path:entries.at(index).files)if(progress.seenFile(path))return true;return false;}
 }

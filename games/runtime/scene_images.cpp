@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "diagnostics.h"
 #include "scene_images.hpp"
+#include "cg_catalog.hpp"
 #include "profile.hpp"
 #ifdef QLIE_PROFILE_WHJ6
 #include "profiles/whj6/media.hpp"
@@ -2436,7 +2437,9 @@ void SceneImages::enqueue(RenderQueue&queue,unsigned pass,float maxPriority,bool
  if(queue.imageCount()>beforeImages){
   const auto record=[&](const std::string&name){
    auto path=qlie::canonical(name);
-   if(path.rfind(game_profile::story.legacyAvg?"image/":"image/ev/",0)==0)shownFiles.insert(std::move(path));
+   const bool inGallery=cgCatalog?cgCatalog->contains(path):
+      path.rfind(game_profile::story.legacyAvg?"image/":"image/ev/",0)==0;
+   if(inGallery)shownFiles.insert(std::move(path));
   };
   record(l->path);
   if(auto replacement=l->params.find("@replacement");replacement!=l->params.end())record(replacement->second);
@@ -2489,7 +2492,7 @@ SceneImages::SceneImages(const SceneImages&live,RestoreTarget)
   faceRepId(live.faceRepId),faceRepFile(live.faceRepFile),waveRecipes(live.waveRecipes),extensionPositions(live.extensionPositions),splitCharacters(live.splitCharacters),imageObjects(live.imageObjects),
   hasCamera(live.hasCamera),hasNameText(live.hasNameText),
   faceType(live.faceType),faceDefaultFile(live.faceDefaultFile),
-  assets(live.assets),canvas(live.canvas),eyecatchFilm(live.eyecatchFilm),templates(live.templates),cache(live.cache),
+  assets(live.assets),canvas(live.canvas),cgCatalog(live.cgCatalog),eyecatchFilm(live.eyecatchFilm),templates(live.templates),cache(live.cache),
   prefetchNativeVideo(live.prefetchNativeVideo){}
 std::unique_ptr<SceneImages> SceneImages::makeRestoreTarget()const{
  // Bitmap pixels are immutable. Live layers, decoders and speculative
@@ -2499,7 +2502,7 @@ std::unique_ptr<SceneImages> SceneImages::makeRestoreTarget()const{
 SceneImages::SceneImages(const SceneImages&live,PresentationTarget)
  :windowAlpha(live.windowAlpha),waveformCursor(live.waveformCursor),
   extensionPositions(live.extensionPositions),hasCamera(live.hasCamera),
-  assets(live.assets),canvas(live.canvas),eyecatchFilm(live.eyecatchFilm),layers(live.layers),
+  assets(live.assets),canvas(live.canvas),cgCatalog(live.cgCatalog),eyecatchFilm(live.eyecatchFilm),layers(live.layers),
   readAhead(live.readAhead),videoReadAhead(live.videoReadAhead),prefetchNativeVideo(live.prefetchNativeVideo),
   panLayer(live.panLayer),panExtentY(live.panExtentY),panY(live.panY){}
 std::unique_ptr<SceneImages> SceneImages::makePresentationCopy()const{

@@ -507,6 +507,7 @@ struct Frontend {
  musicScreen=std::make_unique<whj2::MusicScreen>(assets,*audio,settings,font,*messageText,game_profile::musicTrackCount);
  replayScreen=std::make_unique<whj2::ReplayScreen>(assets,progress);
  cgScreen=std::make_unique<whj2::CgScreen>(assets,progress,font,game_profile::extendedCgRoots);
+ images->setCgCatalog(cgScreen->galleryCatalog());
  cgScreen->setReadAhead(readAhead.get());
 #ifdef WHJ2_WITH_GPU
  if(gpu){
@@ -2373,8 +2374,13 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
  }
 
  KImage*newImage(){static KImage dst;dst={0,0,1280,720,1280*4,pixels.data()};return &dst;}
- void recordShown(){auto shown=images->takeShownFiles();auto cgShown=cgScreen->takeShownFiles();shown.insert(cgShown.begin(),cgShown.end());if(progress.captureFiles(shown))persistProgress();}
- void present(){recordShown();if(fpsVisible)fpsDisplay.draw(pixels);
+ void recordShown(const OutgoingStoryFrame* continuing){
+  auto shown=(continuing?*continuing->images:*images).takeShownFiles();
+  auto cgShown=cgScreen->takeShownFiles();
+  shown.insert(cgShown.begin(),cgShown.end());
+  if(progress.captureFiles(shown))persistProgress();
+ }
+ void present(const OutgoingStoryFrame* continuing){recordShown(continuing);if(fpsVisible)fpsDisplay.draw(pixels);
 #ifdef WHJ2_WITH_GPU
  if(gpu&&gpu->nativePresentation()){framePacer.wait();if(auto stamp=gpu->presentPixels(pixels))fpsDisplay.presented(*stamp);return;}
 #endif
@@ -2446,7 +2452,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
   if(const auto* backdrop=title->openingBackdrop())gpu->warmBitmap(*backdrop);
 #endif
  drawMenuFade(*frameTarget);
- recordShown();if(fpsVisible)fpsDisplay.draw(*frameTarget);frameTarget=nullptr;
+ recordShown(continuing);if(fpsVisible)fpsDisplay.draw(*frameTarget);frameTarget=nullptr;
  // FIFO presentation supplies the native 60 Hz limit. A second software sleep
  // before acquisition can miss the next vblank and halve the frame rate.
  if(auto stamp=gpu->present(fpsVisible)){fpsDisplay.presented(*stamp);movie->presented();}
@@ -2590,7 +2596,7 @@ cgScreen.reset();replayScreen.reset();musicScreen.reset();movie.reset();
 #endif
  {
   composeMenuFrame(true,scene?&*scene:nullptr,continuing);
-  present();movie->presented();
+  present(continuing);movie->presented();
  }
  if(scene&&!continuing){
   images->storyFramePresented(SDL_GetTicks64());

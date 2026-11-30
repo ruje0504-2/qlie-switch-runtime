@@ -15,6 +15,7 @@ struct EyecatchFilm;
 class RenderTarget;
 class RenderQueue;
 class AssetReadAhead;
+class CgCatalog;
 struct SceneSoundEvent {bool stop=false,loop=false;unsigned channel=0,category=2;float gain=1;std::string source;qlie::Bytes bytes;};
 struct SpeakerStyle {int x=200,y=570;unsigned size=26,color=0xffffff;};
 class SceneImages {
@@ -48,6 +49,7 @@ class SceneImages {
  unsigned faceType=0;std::string faceDefaultFile;
  qlie::Assets&assets;
  const std::array<unsigned,2> canvas;
+ const CgCatalog* cgCatalog=nullptr;
  std::shared_ptr<EyecatchFilm> eyecatchFilm;
  std::map<std::string,Layer>layers;std::map<std::string,std::map<std::string,std::string>>templates;std::map<std::string,std::shared_ptr<const Image>>cache;
  std::map<std::string,std::shared_ptr<Composite>>composites;
@@ -82,6 +84,7 @@ class SceneImages {
  std::string expand(std::string,const std::string&)const;
 public:
  explicit SceneImages(qlie::Assets&,std::array<unsigned,2> sceneSize={1280,720});
+ void setCgCatalog(const CgCatalog& catalog){cgCatalog=&catalog;}
  void setReadAhead(AssetReadAhead*loader){readAhead=loader;}
  void setVideoReadAhead(AssetReadAhead*loader){videoReadAhead=loader;}
  void setNativeVideoSurfaces(bool enable){prefetchNativeVideo=enable;}

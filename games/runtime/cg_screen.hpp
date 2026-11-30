@@ -33,7 +33,10 @@ public:
  void setViewCapture(std::function<qlie::Bytes()> capture){captureView=std::move(capture);}
  enum Action {None=0,Back=1,Replay=2,Music=3};
  CgScreen(qlie::Assets&a,const Progress&p,KFont*f,bool extendedRoots=false)
-  :progress(p),catalog(a,extendedRoots),menuScene(a),viewScene(a),font(f),viewFade(a){}
+  :progress(p),catalog(a,extendedRoots),menuScene(a),viewScene(a),font(f),viewFade(a){
+   viewScene.setCgCatalog(catalog);
+  }
+ const CgCatalog& galleryCatalog()const{return catalog;}
  void prepare();
  void warmOpening();
  bool open();void close();bool visible()const{return opened;}bool inView()const{return viewing;}

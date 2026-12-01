@@ -38,6 +38,11 @@ bool isCaptureReplacement(std::string_view name){
 }
 constexpr unsigned captureWidth=1280,captureHeight=720;
 constexpr size_t captureBytes=size_t(captureWidth)*captureHeight*4;
+#ifdef QLIE_PROFILE_WHJ4
+constexpr bool indexedImageReplacements=true;
+#else
+constexpr bool indexedImageReplacements=false;
+#endif
 float numeric(const std::string&s){return !s.empty()&&s[0]=='$'?float(std::stoul(s.substr(1),nullptr,16)):std::stof(s);
  }
 std::string characterImageName(const std::string&name,std::string&prefix){
@@ -715,14 +720,21 @@ struct Composite {
    context.externalMask|=external->externalMask;context.randomCursor=external->randomCursor;
   }
   auto samples=sampleMotion(*motion,ms,sceneWidth,sceneHeight,false,context);
-  auto bitmap=[&](size_t slot)->const Image*{
-   if(slot>=members.size())return nullptr;
+  auto bitmapOverride=[&](unsigned slot)->const Image*{
    if(uiSlots){
-    const auto override=uiSlots->find(unsigned(slot));
+    const auto override=uiSlots->find(slot);
     if(override!=uiSlots->end())return override->second;
    }
+   return nullptr;
+  };
+  auto memberBitmap=[&](size_t slot)->const Image*{
+   return slot<members.size()?members[slot].image.get():nullptr;
+  };
+  auto bitmap=[&](unsigned slot)->const Image*{
+   if(slot>=members.size())return nullptr;
+   if(const auto*image=bitmapOverride(slot))return image;
    if(slot==0&&replacement)return replacement;
-   return members[slot].image.get();
+   return memberBitmap(slot);
   };
   auto childBitmaps=[&](const Composite&nested){
    std::map<unsigned,const Image*> result;
@@ -755,11 +767,13 @@ struct Composite {
   continue;
  }
  if(k.kind==9||k.kind==10){
-  if(k.resource>=members.size()||k.childMotion>=members.size())throw std::runtime_error("Mask image index "+path);
+  const auto*sourceOverride=bitmapOverride(k.resource);
+  const auto*maskOverride=bitmapOverride(k.childMotion);
+  if((k.resource>=members.size()&&!sourceOverride)||(k.childMotion>=members.size()&&!maskOverride))
+   throw std::runtime_error("Mask image index "+path);
   const bool textSource=messageSurface&&messagePlaceholder&&k.resource==messageSlot;
-  const Image*source=textSource?*messageSurface:members[k.resource].image.get();
-  const Image*mask=members[k.childMotion].image.get();
-   if(uiSlots){auto src=uiSlots->find(k.resource);if(src!=uiSlots->end())source=src->second;auto msk=uiSlots->find(k.childMotion);if(msk!=uiSlots->end())mask=msk->second;}
+  const Image*source=sourceOverride?sourceOverride:textSource?*messageSurface:memberBitmap(k.resource);
+  const Image*mask=maskOverride?maskOverride:memberBitmap(k.childMotion);
   if(replacementMedia&&k.resource==0){if(k.alpha<=0)continue;source=replacementFrame(k.mediaTime);if(!source)continue;}
   if(textSource&&!source)continue;
   if(!source||!mask){warn("mask-nonbitmap-resource");continue;}
@@ -850,15 +864,17 @@ struct Composite {
   continue;
  }
  if(k.kind!=2&&k.kind!=3&&k.kind!=4)continue;
+ const auto*override=bitmapOverride(k.resource);
 #ifdef QLIE_PROFILE_WHJ6
- if(game_profile::emptyAnimationSlot(path,k.resource,members.size()))continue;
+ if(!override&&game_profile::emptyAnimationSlot(path,k.resource,members.size()))continue;
 #endif
- if(k.resource>=members.size())throw std::runtime_error("Composite image index "+path);
-   auto&e=members[k.resource];
+ if(k.resource>=members.size()&&!override)throw std::runtime_error("Composite image index "+path);
+ const static Element empty;
+ const auto&e=k.resource<members.size()?members[k.resource]:empty;
  const bool textSlot=messageSurface&&k.resource==messageSlot;
- const Image*slot=textSlot?*messageSurface:k.resource==0?replacement:nullptr;
- if(uiSlots){auto override=uiSlots->find(k.resource);if(override!=uiSlots->end())slot=override->second;}
+ const Image*slot=override?override:textSlot?*messageSurface:k.resource==0?replacement:nullptr;
  if(replacementMedia&&k.resource==0){if(k.alpha<=0)continue;slot=replacementFrame(k.mediaTime);if(!slot)continue;}
+ if(slot&&(!slot->width||!slot->height))continue;
  // A message window's authored text placeholder is never displayed while
  // its live text surface is pending. Keep actual animation images available.
  if(textSlot&&messagePlaceholder&&!slot)continue;
@@ -1098,6 +1114,12 @@ static std::string imageReplacementRequest(const std::string& name){
  if(game_profile::story.legacyAvg&&
     (name.rfind("image/",0)==0||name.rfind("charaimage/",0)==0))return name;
  return "image/"+name;
+}
+static std::string imageReplacementPath(qlie::Assets&assets,const std::string&name){
+ if(name.empty()||name=="none")return {};
+ auto path=sceneResource(assets,imageReplacementRequest(name),false);
+ if(path.empty())throw std::runtime_error("Missing replacement image "+name);
+ return path;
 }
 std::vector<std::string> SceneImages::warmPaths(const std::string&line,CharacterPrefixes* future,
                                               std::optional<BitmapFilter>* gradient,
@@ -1783,6 +1805,12 @@ bool SceneImages::command(const std::string&line,bool startVideoOnPresentation){
  Layer before=l;bool file=false,baseChanged=false,position=false,color=false,messageShow=false,messageMotion=false;
  const unsigned replacementSlots=game_profile::story.legacyAvg?8:4;
  std::array<bool,8> replacementChanged{};
+ auto clearIndexedReplacements=[&]{
+  if constexpr(indexedImageReplacements)for(unsigned i=1;i<replacementSlots;++i){
+   if(l.params.erase("rep"+std::to_string(i)))l.uiSlots.erase(i);
+   replacementChanged[i]=false;
+  }
+ };
  bool startExtension=false;
  std::string colorTime,moveTime,onceTime;
  std::map<std::string,std::string> beginPosition;
@@ -1791,6 +1819,7 @@ bool SceneImages::command(const std::string&line,bool startVideoOnPresentation){
   if(!chara&&!face&&!message&&!ui)l.params["motion"]="0";
   l.replacementVideo.reset();l.scriptReplacement.reset();l.params.erase("@replacement");
   if(game_profile::story.legacyAvg&&cmd.rfind("ui_avg1_",0)==0)l.uiSlots.clear();
+  clearIndexedReplacements();
   for(unsigned i=0;i<replacementSlots;i++)l.params.erase("rep"+std::to_string(i));
  }
  for(auto&s:args){if(s.empty())continue;
@@ -1809,7 +1838,10 @@ bool SceneImages::command(const std::string&line,bool startVideoOnPresentation){
   else l.params[key]=v;
   continue;
  }
- if(key.size()==4&&key.rfind("rep",0)==0&&key[3]>='0'&&unsigned(key[3]-'0')<replacementSlots)replacementChanged[key[3]-'0']=true;
+ if(key.size()==4&&key.rfind("rep",0)==0&&key[3]>='0'&&unsigned(key[3]-'0')<replacementSlots){
+  if(indexedImageReplacements&&(v.empty()||v=="pass"))continue;
+  replacementChanged[key[3]-'0']=true;
+ }
  if(key=="clear"&&v=="def"&&!face&&!ui){
   l=Layer{};
   l.params=message?messageDefaults:chara?charaDefaults:imageDefaults;
@@ -1885,6 +1917,7 @@ bool SceneImages::command(const std::string&line,bool startVideoOnPresentation){
   continue;
  }
  if(key=="clear"){l.filtered={};l.params.erase("@portrait");l.params.erase("@replacement");l.replacementVideo.reset();l.scriptReplacement.reset();l.path.clear();
+ clearIndexedReplacements();
  l.pixels.reset();
  l.composite.reset();
  l.params["show"]="false";
@@ -1919,25 +1952,25 @@ bool SceneImages::command(const std::string&line,bool startVideoOnPresentation){
   }
  };
  if(!file)applyMessageVisibility();
- // Imoscripter applies rep0..rep3 in order, each to member zero.
+ // WHJ4's Imo_Image_00File loads each numbered replacement into its own slot.
  for(unsigned i=0;i<replacementSlots;i++)if(replacementChanged[i]){
-  auto replacement=l.params.at("rep"+std::to_string(i));std::string path;
+  const auto&replacement=l.params.at("rep"+std::to_string(i));
   if(snapshot&&i==0&&isCaptureReplacement(replacement)){
    l.params["@replacement"]=captureReplacement;
    l.replacementVideo.reset();
    l.scriptReplacement=std::move(snapshot);
    continue;
   }
-  if(!replacement.empty()&&replacement!="none"){
-   path=sceneResource(assets,imageReplacementRequest(replacement),false);
-   if(path.empty())throw std::runtime_error("Missing replacement image "+replacement);
-  }
-  if(game_profile::story.legacyAvg&&i!=0){
-   if(path.empty())l.uiSlots.erase(i);
+  const auto path=imageReplacementPath(assets,replacement);
+  if((indexedImageReplacements||game_profile::story.legacyAvg)&&i!=0){
+   if(path.empty()){
+    if constexpr(indexedImageReplacements)l.uiSlots[i]=std::make_shared<Image>();
+    else l.uiSlots.erase(i);
+   }
    else {
     prepareUiBitmap(path);
     l.uiSlots[i]=cache.at(path);
-    l.params["rep"+std::to_string(i)]=path;
+    if(!indexedImageReplacements)l.params["rep"+std::to_string(i)]=path;
    }
   }else loadReplacement(l,path);
  }
@@ -2630,6 +2663,28 @@ void SceneImages::restore(const qlie::Bytes&b){StateReader r{b};
   if(!game_profile::captureReplacements||replacement->second!=captureReplacement)
    loadReplacement(l,replacement->second);
   else if(!l.scriptReplacement)throw std::runtime_error("Captured layer pixels missing");
+ }
+ if constexpr(indexedImageReplacements){
+  if(l.composite)for(unsigned i=1;i<4;++i){
+   auto slot=l.params.find("rep"+std::to_string(i));
+   if(slot==l.params.end()||slot->second.empty()||slot->second=="pass")continue;
+   auto path=imageReplacementPath(assets,slot->second);
+   if(path.empty())l.uiSlots[i]=std::make_shared<Image>();
+   else{
+    prepareUiBitmap(path);
+    l.uiSlots[i]=cache.at(path);
+   }
+  }
+  // Older saves stored the last numbered replacement as slot zero.
+  if(!l.uiSlots.empty()){
+   auto primary=l.params.find("rep0");
+   if(primary!=l.params.end())loadReplacement(l,imageReplacementPath(assets,primary->second));
+   else{
+    l.params.erase("@replacement");
+    l.scriptReplacement.reset();
+    l.replacementVideo.reset();
+   }
+  }
  }
 
  next[name]=std::move(l);

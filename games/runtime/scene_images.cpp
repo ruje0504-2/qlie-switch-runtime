@@ -992,6 +992,11 @@ std::string SceneImages::filterName(const std::map<std::string,std::string>& par
  if(base.empty())return filter;
  return filter.empty()?base:base+"\\"+filter;
 }
+static void setImageFilter(std::map<std::string,std::string>&params,const std::string&key,const std::string&value){
+ // Imo_Image_00FilterCompati applies imgfilter to slot zero, including resets.
+ if(key=="imgfilter")params.erase("imgfilter0");
+ params.insert_or_assign(key,value);
+}
 std::optional<SceneImages::BackgroundBlur> SceneImages::backgroundBlur(const std::string&line)const{
  if(!readAhead||line.rfind("^bg",0)!=0||line.find(",imgfilter")==line.npos||line.find("blur")==line.npos)return {};
  auto comma=line.find(',');
@@ -1008,7 +1013,7 @@ std::optional<SceneImages::BackgroundBlur> SceneImages::backgroundBlur(const std
   if(colon==field.npos)return {};
   auto name=field.substr(0,colon);
   if(name=="file"||name=="clear")return {};
-  if(name.rfind("imgfilter",0)==0)params[name]=field.substr(colon+1);
+  if(name.rfind("imgfilter",0)==0)setImageFilter(params,name,field.substr(colon+1));
  }
  auto filter=filterName(params,0);
  if(filter.find("blur")==filter.npos)return {};
@@ -1152,7 +1157,7 @@ std::vector<std::string> SceneImages::warmPaths(const std::string&line,Character
    else if(key=="hide")portrait.hidden=name=="true";
    else if(key=="file"){portrait.path.clear();portraitRequest.clear();}
    else if(key.size()==4&&key.rfind("rep",0)==0&&key.back()>='0'&&key.back()<='3')portrait.replaced=true;
-   else if(portraitFilterProperty(key))portrait.filters.insert_or_assign(key,name);
+   else if(portraitFilterProperty(key))setImageFilter(portrait.filters,key,name);
   }
   if(key=="file"&&!chara)name=split(name,':').front();
   if((chara||face)&&key=="base"){base=std::move(name);continue;}
@@ -1225,7 +1230,7 @@ std::vector<std::string> SceneImages::warmPaths(const std::string&line,Character
    if(sep==field.npos)continue;
    const auto key=field.substr(0,sep),name=field.substr(sep+1);
    if(key=="file")requested="image/"+split(name,':').front();
-   else if(portraitFilterProperty(key))filters.insert_or_assign(key,name);
+   else if(portraitFilterProperty(key))setImageFilter(filters,key,name);
   }
   if(!requested.empty()){
    auto path=sceneResource(assets,requested,future!=nullptr);
@@ -1813,7 +1818,10 @@ bool SceneImages::command(const std::string&line,bool startVideoOnPresentation){
   replacementChanged.fill(false);continue;
  }
  if(face&&key=="clear"&&v=="def"){l=Layer{};l.params=faceDefaults;continue;}
- if(key=="imgfilter"&&(!l.params.count(key)||l.params.at(key)!=v))l.filtered={};
+ if(key=="imgfilter"){
+  setImageFilter(l.params,key,v);
+  continue;
+ }
  if(message&&(key=="textarea"||key=="fontsize"||key=="oncefontsize")){
   const auto parts=split(v,':');
   const auto prefix=key=="oncefontsize"?"@oncefontsize":key;
@@ -1901,7 +1909,7 @@ bool SceneImages::command(const std::string&line,bool startVideoOnPresentation){
  if(key=="alpha"||key=="mulcolor"||key=="addcolor")color=true;
  if(key=="vol"&&std::stof(v)==0)l.audioStopPending=true;
  if(key=="motion"){l.milliseconds=0;l.audioMilliseconds=-1;if(chara)l.params["motionkeep"]="false";messageMotion=message;}
- if(key!="rep0"&&key!="rep1"&&key!="rep2"&&key!="rep3"&&key!="textarea"&&key!="fontsize"&&key!="fontcolor"&&key!="fontno"&&key!="imgfilter"&&key!="trans"&&key!="id"&&key!="mode"&&key!="disp"&&key!="base"&&key!="time"&&key!="speed"&&key!="move"&&key!="movepow"&&key!="ax"&&key!="ay"&&key!="az"&&key!="z"&&key!="scalez"&&key!="rotx"&&key!="roty"&&key!="vol"&&key!="voltype"&&key!="dchannel"&&key!="motion"&&key!="file"&&key!="x"&&key!="y"&&key!="scalex"&&key!="scaley"&&key!="alpha"&&key!="show"&&key!="pri"&&key!="align"&&key!="alignx"&&key!="aligny"&&key!="texfilter"&&key!="rotz"&&key!="mulcolor"&&key!="addcolor")QLIE_LOG_LINE(<<"PENDING-IMAGE-PROPERTY "<<cmd<<" "<<key<<"="<<v<<"\n");
+ if(key!="rep0"&&key!="rep1"&&key!="rep2"&&key!="rep3"&&key!="textarea"&&key!="fontsize"&&key!="fontcolor"&&key!="fontno"&&key!="trans"&&key!="id"&&key!="mode"&&key!="disp"&&key!="base"&&key!="time"&&key!="speed"&&key!="move"&&key!="movepow"&&key!="ax"&&key!="ay"&&key!="az"&&key!="z"&&key!="scalez"&&key!="rotx"&&key!="roty"&&key!="vol"&&key!="voltype"&&key!="dchannel"&&key!="motion"&&key!="file"&&key!="x"&&key!="y"&&key!="scalex"&&key!="scaley"&&key!="alpha"&&key!="show"&&key!="pri"&&key!="align"&&key!="alignx"&&key!="aligny"&&key!="texfilter"&&key!="rotz"&&key!="mulcolor"&&key!="addcolor")QLIE_LOG_LINE(<<"PENDING-IMAGE-PROPERTY "<<cmd<<" "<<key<<"="<<v<<"\n");
  }
  auto applyMessageVisibility=[&]{
   if(!messageShow||!l.composite)return;
